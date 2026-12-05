@@ -546,8 +546,12 @@ def serve(
                                                "ask need SUPPLYGRAPH_API_TOKEN."),
     port: int = typer.Option(8000),
     static: Path = typer.Option(Path("web/dist"), help="Built UI (cd web; npm run build)."),
+    public_url: str = typer.Option(None, envvar="SUPPLYGRAPH_PUBLIC_URL",
+                                   help="URL other agents reach this server at (A2A Agent "
+                                        "Card). Default: http://<host>:<port>."),
 ) -> None:
-    """Serve the explorer UI and its read API (graph explorer, risk dashboard, actions)."""
+    """Serve the explorer UI, its read API and the A2A agent (graph explorer, risk dashboard,
+    actions; Agent Card at /.well-known/agent-card.json)."""
     import os
 
     import uvicorn
@@ -562,9 +566,11 @@ def serve(
     if writes == "off":
         typer.echo("Bound beyond localhost without SUPPLYGRAPH_API_TOKEN: serving read-only "
                    "(analyst decisions and ask are disabled).", err=True)
-    typer.echo(f"SupplyGraph explorer -> http://{host}:{port}  (writes: {writes})")
-    uvicorn.run(app_for_settings(load_settings(), static, writes, token), host=host, port=port,
-                log_level="warning")
+    public_url = public_url or f"http://{host}:{port}"
+    typer.echo(f"SupplyGraph explorer -> http://{host}:{port}  (writes: {writes}); "
+               f"A2A agent card -> {public_url}/.well-known/agent-card.json")
+    uvicorn.run(app_for_settings(load_settings(), static, writes, token, public_url),
+                host=host, port=port, log_level="warning")
 
 
 @app.command("demo-data")
@@ -643,6 +649,25 @@ def mcp(
     """Serve the read-only graph tools as an MCP server over stdio (for Claude Code, Claude
     Desktop or any MCP client). Logs go to stderr; stdout carries the protocol."""
     pipeline.serve_mcp(load_settings(), use_graph=use_graph)
+
+
+@app.command("ingest-doors")
+def ingest_doors(
+    project: str = typer.Option(None, help="DOORS Next project area title "
+                                           "(default: DOORS_PROJECT)."),
+) -> None:
+    """Download requirements from IBM DOORS Next over OSLC RM (DOORS_URL, DOORS_AUTH,
+    DOORS_USER, DOORS_PASSWORD, optional DOORS_CONFIGURATION in .env). `build` then links
+    them to the companies they name."""
+    from supplygraph.ingest.doors import DoorsError
+
+    try:
+        manifest = pipeline.ingest_doors(load_settings(), project)
+    except DoorsError as exc:
+        typer.echo(f"ERROR: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"{manifest['requirements']} requirements from {manifest['project']!r} "
+               f"-> {load_settings().doors_dir}")
 
 
 @app.command("load-graph")

@@ -1,0 +1,85 @@
+# GitLab CI: the same checks as .github/workflows/ci.yml, for a GitLab mirror of this repo
+# (where GitLab Duo reads .gitlab/duo/ and can explain failing jobs). Keep the two in step;
+# tests/test_gitlab_duo.py checks that the jobs and their key commands match.
+
+stages: [test]
+
+default:
+  interruptible: true
+
+python:
+  stage: test
+  image: python:3.11-slim
+  services:
+    - name: neo4j:5.26-community
+      alias: neo4j
+      variables:
+        NEO4J_AUTH: neo4j/ci-password-123
+    - name: redis:7.4-alpine
+      alias: redis
+  variables:
+    SUPPLYGRAPH_INTEGRATION: "1"
+    NEO4J_URI: bolt://neo4j:7687
+    NEO4J_USER: neo4j
+    NEO4J_PASSWORD: ci-password-123
+    CELERY_BROKER_URL: redis://redis:6379/0
+    PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+  cache:
+    key: pip-$CI_COMMIT_REF_SLUG
+    paths: [.cache/pip]
+  script:
+    - pip install -e ".[dev]"
+    - ruff check .
+    - dagster definitions validate -m supplygraph.orchestration.definitions
+    # GitLab services have no health checks: wait for Neo4j before the integration tests.
+    - >-
+      for i in $(seq 1 60); do
+      python -c "import neo4j; neo4j.GraphDatabase.driver('$NEO4J_URI',
+      auth=('$NEO4J_USER', '$NEO4J_PASSWORD')).verify_connectivity()" 2>/dev/null && break;
+      sleep 2; done
+    - pytest --cov=supplygraph --cov-report=term-missing
+
+web:
+  stage: test
+  image: node:22-slim
+  cache:
+    key:
+      files: [web/package-lock.json]
+    paths: [web/node_modules]
+  script:
+    - cd web
+    - npm ci
+    - npm test
+    - npm run build
+
+mcp-ts:
+  stage: test
+  image: nikolaik/python-nodejs:python3.11-nodejs22-slim
+  script:
+    - pip install -e .
+    - supplygraph demo-data
+    - supplygraph serve --port 8000 &
+    # No curl in the slim image: poll /readyz with Python.
+    - >-
+      for i in $(seq 1 30); do
+      python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"
+      2>/dev/null && break; sleep 1; done
+    - python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"
+    - cd mcp-ts
+    - npm ci
+    - npm run typecheck
+    - SUPPLYGRAPH_API_URL=http://localhost:8000 npm test
+
+helm:
+  stage: test
+  image:
+    name: alpine/helm:3.16.4
+    entrypoint: [""]
+  script:
+    - helm lint deploy/helm/supplygraph
+    - >-
+      helm lint deploy/helm/supplygraph --set api.token.value=x
+      --set metrics.serviceMonitor.enabled=true --set metrics.prometheusRule.enabled=true
+      --set ingress.enabled=true --set secrets.values.SEC_USER_AGENT=y
+      --set pipeline.loadGraph=true --set neo4j.uri=bolt://neo4j:7687
+    - helm template sg deploy/helm/supplygraph --set api.token.value=x > /dev/null

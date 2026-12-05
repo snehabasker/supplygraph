@@ -159,6 +159,18 @@ CHECKS: list[Check] = [
           "Open and approved actions point at companies still in the graph",
           sql="""SELECT count(*) FROM analyst_actions a ANTI JOIN companies c USING (lei)
                  WHERE a.status <> 'rejected'"""),
+    Check("requirements_uri_unique", "requirements", ERROR,
+          "One row per DOORS Next requirement URI",
+          sql="SELECT count(*) - count(DISTINCT uri) FROM requirements"),
+    Check("requirements_have_text", "requirements", WARN,
+          "Every requirement has a title or text (else it can never be linked)",
+          sql="SELECT count(*) FROM requirements WHERE coalesce(title, text, '') = ''"),
+    Check("company_requirements_references_valid", "company_requirements", ERROR,
+          "Requirement links point from watchlist companies to existing requirements",
+          sql="""SELECT count(*) FROM company_requirements l
+                 LEFT JOIN watchlist w ON l.lei = w.lei
+                 LEFT JOIN requirements r ON l.requirement_uri = r.uri
+                 WHERE w.lei IS NULL OR r.uri IS NULL"""),
     Check("company_news_references_valid", "company_news", ERROR,
           "News links point from watchlist companies to existing events",
           sql="""SELECT count(*) FROM company_news n

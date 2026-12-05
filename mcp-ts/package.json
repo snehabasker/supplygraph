@@ -1,0 +1,29 @@
+{
+  "name": "supplygraph-mcp",
+  "private": true,
+  "version": "0.8.0",
+  "description": "SupplyGraph as an MCP server in TypeScript: read-only tools over the SupplyGraph HTTP API",
+  "type": "module",
+  "bin": {
+    "supplygraph-mcp": "dist/index.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "pretest": "npm run build",
+    "test": "vitest run",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "typescript": "5.6.3",
+    "vitest": "2.1.8"
+  }
+}

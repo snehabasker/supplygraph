@@ -25,6 +25,7 @@ CLEAN = make_lei("TESTSG000000000003")
 
 CLEANUP = """
 MATCH (n) WHERE n.lei STARTS WITH 'TESTSG' OR n.id STARTS WITH 'TEST-'
+   OR n.project STARTS WITH 'TEST-'
 DETACH DELETE n
 """
 
@@ -237,3 +238,39 @@ def test_cypher_tools_agree_with_the_warehouse_gold_and_cannot_write(driver, tmp
                              .consume())
     assert count(driver, "MATCH (c {lei: 'TESTSGWRITE'}) RETURN count(c)") == 0
     con.close()
+
+
+def _requirement_tables(con, rows: list[tuple[str, str]], links: list[tuple[str, str]]) -> None:
+    con.execute("CREATE OR REPLACE TABLE requirements (uri VARCHAR, identifier VARCHAR, "
+                "title VARCHAR, text VARCHAR, modified TIMESTAMPTZ, project VARCHAR, "
+                "tracked_by VARCHAR[])")
+    for uri, project in rows:
+        con.execute("INSERT INTO requirements VALUES (?, ?, ?, NULL, "
+                    "TIMESTAMPTZ '2026-11-30 10:00:00+00', ?, ?)",
+                    [uri, uri[-1], f"Requirement {uri}", project, ["TEST-WORKITEM-1"]])
+    con.execute("CREATE OR REPLACE TABLE company_requirements "
+                "(lei VARCHAR, requirement_uri VARCHAR, matched_name VARCHAR)")
+    for lei, uri in links:
+        con.execute("INSERT INTO company_requirements VALUES (?, ?, 'test')", [lei, uri])
+
+
+def test_requirements_load_idempotently_and_prune_per_project(driver, con) -> None:
+    a1, a2, b1 = "TEST-REQ-A1", "TEST-REQ-A2", "TEST-REQ-B1"
+    _requirement_tables(con, [(a1, "TEST-A"), (a2, "TEST-A"), (b1, "TEST-B")],
+                        [(CHILD, a1), (CLEAN, a2)])
+    for _ in range(2):
+        counts = graph.load_graph(con, driver)
+    assert counts["requirements"] == 3 and counts["requirement_references"] == 2
+    assert count(driver, "MATCH (q:Requirement) WHERE q.project STARTS WITH 'TEST-' "
+                         "RETURN count(q)") == 3
+    assert count(driver, "MATCH (:Company {lei: $x})-[:REFERENCED_IN]->(:Requirement) "
+                         "RETURN count(*)".replace("$x", repr(CHILD))) == 1
+    # A2 deleted in DOORS Next and the next snapshot only covers project A: A2 and its link
+    # go, B1 (another project) stays.
+    _requirement_tables(con, [(a1, "TEST-A")], [(CHILD, a1)])
+    graph.load_graph(con, driver)
+    remaining, _, _ = driver.execute_query(
+        "MATCH (q:Requirement) WHERE q.project STARTS WITH 'TEST-' RETURN q.uri ORDER BY q.uri")
+    assert [r[0] for r in remaining] == [a1, b1]
+    assert count(driver, "MATCH ()-[l:REFERENCED_IN]->(q:Requirement) "
+                         "WHERE q.project STARTS WITH 'TEST-' RETURN count(l)") == 1

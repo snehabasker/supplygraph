@@ -18,7 +18,6 @@ No `from __future__ import annotations` here: FastAPI resolves the dependency an
 (`Con`, defined inside `create_app`) at runtime.
 """
 
-import hmac
 import logging
 import time
 from collections.abc import Callable, Iterator
@@ -34,6 +33,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
 from supplygraph import __version__
+from supplygraph.a2a_server import RPC_PATH, write_denial
 from supplygraph.agent.actions import STATUSES, ActionError, ActionStore
 from supplygraph.agent.tools import RELATIONS, GraphTools, ToolError
 from supplygraph.api import views
@@ -75,6 +75,8 @@ def create_app(
     agent_client: object | None = None,
     writes: WriteMode = "open",
     token: str | None = None,
+    public_url: str = "http://127.0.0.1:8000",
+    a2a: bool = True,
 ) -> FastAPI:
     if writes == "token" and not token:
         raise ValueError("write mode 'token' needs a token")
@@ -93,21 +95,18 @@ def create_app(
             response = JSONResponse({"detail": "internal error"}, status_code=500)
         route = request.scope.get("route")
         template = getattr(route, "path", "unmatched")
-        if template.startswith("/api") or template in ("/healthz", "/readyz"):
+        if template.startswith("/api") or template in ("/healthz", "/readyz", RPC_PATH):
             metrics.observe(request.method, template, response.status_code, started)
         return response
 
     def require_write(authorization: Annotated[str | None, Header()] = None) -> None:
-        if writes == "open":
+        # One policy for HTTP and A2A callers (a2a_server.write_denial).
+        denial = write_denial(writes, token, authorization)
+        if denial is None:
             return
         if writes == "off":
-            raise HTTPException(403, "This server is read-only: start it with "
-                                     "SUPPLYGRAPH_API_TOKEN set to enable decisions and ask.")
-        scheme, _, given = (authorization or "").partition(" ")
-        if scheme.lower() != "bearer" or not hmac.compare_digest(given.encode(),
-                                                                 (token or "").encode()):
-            raise HTTPException(401, "Missing or wrong API token (Authorization: Bearer ...).",
-                                headers={"WWW-Authenticate": "Bearer"})
+            raise HTTPException(403, denial)
+        raise HTTPException(401, denial, headers={"WWW-Authenticate": "Bearer"})
 
     Writer = Annotated[None, Depends(require_write)]
 
@@ -248,6 +247,17 @@ def create_app(
             raise HTTPException(503, "No Claude credentials configured (ANTHROPIC_API_KEY); "
                                      "API usage needs prepaid API credit.") from exc
 
+    if a2a:
+        # Before the SPA catch-all, so /.well-known/agent-card.json and /a2a resolve.
+        from a2a.server.routes.fastapi_routes import add_a2a_routes_to_fastapi
+
+        from supplygraph.a2a_server import a2a_routes
+
+        card_routes, rpc_routes = a2a_routes(
+            connect, public_url=public_url, version=__version__, writes=writes, token=token,
+            now=now, agent_client=agent_client, sessions_dir=sessions_dir, store=store)
+        add_a2a_routes_to_fastapi(app, agent_card_routes=card_routes, jsonrpc_routes=rpc_routes)
+
     if static_dir is not None and (static_dir / "index.html").exists():
         app.mount("/assets", StaticFiles(directory=static_dir / "assets"), name="assets")
 
@@ -264,7 +274,8 @@ def create_app(
 
 
 def app_for_settings(settings, static_dir: Path | None = None, writes: WriteMode = "open",
-                     token: str | None = None) -> FastAPI:
+                     token: str | None = None, public_url: str = "http://127.0.0.1:8000"
+                     ) -> FastAPI:
     """The server starts even before the warehouse exists (e.g. a fresh deployment waiting for
     its first pipeline run): /readyz reports 503 until it does."""
     path = settings.warehouse_path
@@ -272,4 +283,4 @@ def app_for_settings(settings, static_dir: Path | None = None, writes: WriteMode
         log.warning("warehouse %s not found yet; not ready until the pipeline creates it", path)
     return create_app(lambda: duckdb.connect(str(path), read_only=True), settings.actions_log,
                       static_dir=static_dir, sessions_dir=settings.agent_sessions_dir,
-                      writes=writes, token=token)
+                      writes=writes, token=token, public_url=public_url)

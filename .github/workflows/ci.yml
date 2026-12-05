@@ -67,6 +67,35 @@ jobs:
       - name: Typecheck + build
         run: npm run build
 
+  mcp-ts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mcp-ts/package-lock.json
+      - run: pip install -e ".[ui]"
+      - name: Serve the API on the demo data (for the live contract tests)
+        run: |
+          supplygraph demo-data
+          supplygraph serve --port 8000 &
+          for i in $(seq 1 30); do curl -fs localhost:8000/readyz && break; sleep 1; done
+          curl -fs localhost:8000/readyz
+      - name: Typecheck
+        working-directory: mcp-ts
+        run: npm ci && npm run typecheck
+      - name: Tests (unit, protocol, stdio, live contract)
+        working-directory: mcp-ts
+        env:
+          SUPPLYGRAPH_API_URL: http://localhost:8000
+        run: npm test
+
   deploy:
     runs-on: ubuntu-latest
     steps:
