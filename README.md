@@ -242,6 +242,18 @@ supplygraph mcp --graph          # stdio MCP server; read-only, no action tools
 claude mcp add supplygraph -- supplygraph mcp --graph
 ```
 
+**TypeScript MCP server** ([mcp-ts/](mcp-ts/)). A second MCP server, in Node + TypeScript, for
+clients that reach SupplyGraph over the network rather than as a local Python process. It wraps
+the read-only HTTP API (`supplygraph serve`) as 10 MCP tools, so it holds no query logic of its
+own. It can only send GET requests, so the write endpoints are out of reach. Tests run a real
+MCP client against it, plus a contract test against the live API in CI
+([ADR 0017](docs/adr/0017-typescript-mcp-server-over-http-api.md)):
+
+```powershell
+cd mcp-ts; npm ci; npm test          # builds, then 43 tests (live ones need SUPPLYGRAPH_API_URL)
+claude mcp add supplygraph-ts -e SUPPLYGRAPH_API_URL=http://localhost:8000 -- node mcp-ts/dist/index.js
+```
+
 **Benchmark** (63 multi-hop questions on the live graph, gold computed independently from the
 warehouse; retrieval stage, no LLM; [docs/graph-bench.md](docs/graph-bench.md)):
 
@@ -255,6 +267,37 @@ Vector retrieval finds only 30% of tier-2 suppliers. A fixed-radius neighbourhoo
 misses exposure 2 hops away or flags companies that sanctions risk doesn't reach. The tools'
 perfect score is partly by construction (same rules as the gold, oracle routing). The
 end-to-end LLM score is pending API credit.
+
+### Agent-to-agent (A2A), GitLab Duo, IBM DOORS Next
+
+**A2A agent.** `supplygraph serve` is also an A2A agent (spec 1.0, with 0.3 compatibility, via
+the official `a2a-sdk`). Other agents read the Agent Card at `/.well-known/agent-card.json` and
+send tasks to `/a2a`. There are three skills: `company_risk_brief` and `disruption_scenario`
+(deterministic, no LLM) and `ask` (the Claude agent, which needs the same write permission as
+`/api/ask`). Results keep their refs, an ambiguous company name returns `input-required`
+with candidate LEIs, and no skill can propose or apply actions
+([ADR 0018](docs/adr/0018-a2a-agent-on-the-api.md)):
+
+```bash
+curl -s localhost:8000/a2a -H 'A2A-Version: 1.0' -H 'Content-Type: application/json' -d '{
+  "jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {"message": {
+  "messageId": "m1", "role": "ROLE_USER", "parts": [{"text": "Taiwan Semiconductor Manufacturing"}]}}}'
+```
+
+**GitLab Duo.** [.gitlab/duo/mcp.json](.gitlab/duo/mcp.json) connects Duo Agentic Chat and flows
+(VS Code, JetBrains, Duo CLI) to both MCP servers, with the read-only tools pre-approved by name.
+[.gitlab/duo/chat-rules.md](.gitlab/duo/chat-rules.md) gives Duo the project's rules, and
+[.gitlab-ci.yml](.gitlab-ci.yml) runs the same gates as GitHub CI on a GitLab mirror
+([ADR 0020](docs/adr/0020-gitlab-duo-uses-the-mcp-servers.md)).
+
+**IBM DOORS Next (Engineering Lifecycle Management).** `supplygraph ingest-doors` reads
+requirements over OSLC RM (rootservices, catalog, project, query capability, paged RDF/XML;
+Jazz form or Basic auth; optional configuration context). `build` links each requirement to the
+watchlist companies it names (`Company -REFERENCED_IN-> Requirement`). `tracked_by` keeps the
+ELM work items that track each requirement, so a sanctioned or disrupted supplier can be traced
+to the requirements and work items that depend on it. This has been tested against a fake Jazz
+server only, not a live DOORS Next ([docs/doors-next.md](docs/doors-next.md),
+[ADR 0019](docs/adr/0019-doors-next-requirements-over-oslc.md)).
 
 ## Explorer UI
 
@@ -346,6 +389,10 @@ Neo4j service container on every push and PR.
 - [x] **M10 — Eval ops:** MLflow tracking for every evaluation, versioned and locked prompts, LLM-as-judge for agent answers (advisory, agreement with rules reported), pgvector candidate generation for ER (measured: no gain, root-caused; opt-in)
 - [x] **M11 — Background jobs:** a Celery + Redis worker for entity resolution and pgvector embedding, with a single writer for the warehouse, late acks and retries on lock conflicts (verified on real data)
 - [x] **M12 — Graph tools for agents:** multi-hop Cypher path tools (read-only, bounded), the tool set served as an MCP server, and a 63-question multi-hop benchmark comparing vector RAG, GraphRAG and Cypher tools (retrieval stage; end-to-end LLM run pending API credit)
+- [x] **M13 — TypeScript MCP server:** Node + TypeScript MCP server over the read-only HTTP API (10 tools, GET-only client, input limits mirror the API), tested over in-memory and real stdio transports plus a live contract test against the Python API in CI
+- [x] **M14 — A2A agent:** SupplyGraph served as an Agent2Agent agent (spec 1.0 + 0.3 compat) from the API: Agent Card, deterministic risk-brief and scenario skills, the LLM `ask` skill under the API's write policy, input-required on ambiguous names
+- [x] **M15 — IBM DOORS Next:** requirements ingested over OSLC RM (discovery chain, paging, Jazz form/Basic auth, configuration context), linked to the companies they name, loaded into Neo4j with ELM work-item traces (tested against a fake Jazz server; live run pending server access)
+- [x] **M16 — GitLab Duo:** Duo MCP config for both MCP servers with name-approved read-only tools, project rules for Duo, and a GitLab CI pipeline mirroring GitHub CI (all checked by tests)
 
 ## Data & licensing
 

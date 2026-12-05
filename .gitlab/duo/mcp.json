@@ -1,0 +1,40 @@
+{
+  "mcpServers": {
+    "supplygraph": {
+      "type": "stdio",
+      "command": "supplygraph",
+      "args": ["mcp"],
+      "approvedTools": [
+        "search_companies",
+        "get_company",
+        "get_relationships",
+        "get_news",
+        "get_sanction",
+        "top_risks",
+        "review_queue",
+        "find_connection",
+        "run_scenario"
+      ]
+    },
+    "supplygraph-api": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["mcp-ts/dist/index.js"],
+      "env": {
+        "SUPPLYGRAPH_API_URL": "http://localhost:8000"
+      },
+      "approvedTools": [
+        "search_companies",
+        "get_company",
+        "get_relationships",
+        "get_news",
+        "get_neighborhood",
+        "run_scenario",
+        "get_sanction",
+        "top_risks",
+        "review_queue",
+        "list_actions"
+      ]
+    }
+  }
+}

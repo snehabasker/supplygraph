@@ -20,6 +20,8 @@ SCHEMA_STATEMENTS = [
     "CREATE CONSTRAINT sanctioned_id IF NOT EXISTS "
     "FOR (s:SanctionedEntity) REQUIRE s.id IS UNIQUE",
     "CREATE CONSTRAINT news_event_id IF NOT EXISTS FOR (n:NewsEvent) REQUIRE n.id IS UNIQUE",
+    "CREATE CONSTRAINT requirement_uri IF NOT EXISTS "
+    "FOR (r:Requirement) REQUIRE r.uri IS UNIQUE",
     "CREATE INDEX company_name IF NOT EXISTS FOR (c:Company) ON (c.legal_name)",
     "CREATE INDEX company_country IF NOT EXISTS FOR (c:Company) ON (c.legal_country)",
     "CREATE INDEX news_published IF NOT EXISTS FOR (n:NewsEvent) ON (n.published_at)",
@@ -127,6 +129,30 @@ PRUNE_NEWS = [
 ]
 
 
+UPSERT_REQUIREMENTS = """
+UNWIND $rows AS r
+MERGE (q:Requirement {uri: r.uri})
+SET q += r
+"""
+
+UPSERT_REFERENCED_IN = """
+UNWIND $rows AS r
+MATCH (c:Company {lei: r.lei})
+MATCH (q:Requirement {uri: r.requirement_uri})
+MERGE (c)-[l:REFERENCED_IN]->(q)
+SET l.matched_name = r.matched_name
+"""
+
+PRUNE_REQUIREMENTS = [
+    """MATCH (c:Company)-[l:REFERENCED_IN]->(q:Requirement)
+       WHERE c.lei IN $leis AND NOT [c.lei, q.uri] IN $keep DELETE l""",
+    # Requirements deleted in DOORS Next: scoped to the projects in this snapshot, so loading
+    # one project (or a test dataset) never deletes another's requirements.
+    """MATCH (q:Requirement) WHERE q.project IN $projects AND NOT q.uri IN $uris
+       DETACH DELETE q""",
+]
+
+
 def _iso(value: object) -> object:
     """Neo4j's driver takes str/int/float/bool/None/lists; timestamps go in as ISO strings."""
     return value.isoformat() if hasattr(value, "isoformat") else value
@@ -194,6 +220,7 @@ def load_graph(con: duckdb.DuckDBPyConnection, driver: Driver, batch_size: int =
     }
     counts |= _load_supply_chain(con, driver, leis, batch_size)
     counts |= _load_news(con, driver, leis, batch_size)
+    counts |= _load_requirements(con, driver, leis, batch_size)
     if table_exists(con, "analyst_actions"):
         rows = fetch_dicts(con, """
             SELECT lei,
@@ -236,6 +263,24 @@ def _load_supply_chain(con: duckdb.DuckDBPyConnection, driver: Driver, leis: lis
     driver.execute_query(SET_WATCHLIST, leis=leis, watch=watch)
     counts["watchlist"] = len(watch)
     return counts
+
+
+def _load_requirements(con: duckdb.DuckDBPyConnection, driver: Driver, leis: list[str],
+                       batch_size: int) -> dict[str, int]:
+    if not table_exists(con, "requirements"):
+        return {}
+    reqs = [{k: _iso(v) for k, v in row.items()}
+            for row in fetch_dicts(con, "SELECT * FROM requirements")]
+    links = (fetch_dicts(con, "SELECT lei, requirement_uri, matched_name "
+                              "FROM company_requirements")
+             if table_exists(con, "company_requirements") else [])
+    _write(driver, UPSERT_REQUIREMENTS, reqs, batch_size, "requirements")
+    _write(driver, UPSERT_REFERENCED_IN, links, batch_size, "requirement references")
+    driver.execute_query(PRUNE_REQUIREMENTS[0], leis=leis,
+                         keep=[[r["lei"], r["requirement_uri"]] for r in links])
+    driver.execute_query(PRUNE_REQUIREMENTS[1], uris=[r["uri"] for r in reqs],
+                         projects=sorted({r["project"] for r in reqs if r["project"]}))
+    return {"requirements": len(reqs), "requirement_references": len(links)}
 
 
 def _load_news(con: duckdb.DuckDBPyConnection, driver: Driver, leis: list[str],

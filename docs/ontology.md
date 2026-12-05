@@ -1,4 +1,4 @@
-# SupplyGraph ontology (v0.4)
+# SupplyGraph ontology (v0.5)
 
 The ontology is the contract between data pipelines, the graph, the agent and the UI.
 Every source is mapped *into* these types; nothing downstream reads raw source fields.
@@ -10,6 +10,7 @@ Every source is mapped *into* these types; nothing downstream reads raw source f
 | `Company` | `lei` (ISO 17442) | GLEIF | `legal_name`, `other_names`, `registered_as`, `jurisdiction`, `legal_country`, `hq_country`, `entity_status`, `watchlist` |
 | `SanctionedEntity` | `id` (OpenSanctions) | OpenSanctions | `name`, `schema`, `countries`, `sanctions`, `program_ids`, `dataset`, `last_seen` |
 | `NewsEvent` | `id` (GDELT GKG record id) | GDELT | `published_at`, `title`, `url`, `domain`, `event_types`, `tone`, `locations` |
+| `Requirement` | `uri` (OSLC resource URI) | IBM DOORS Next (OSLC RM) | `identifier`, `title`, `text`, `modified`, `project`, `tracked_by` |
 
 `Company.risk_score` ∈ [0, 1] = `own_risk` + `inherited_risk`; `Company.risk_drivers` (JSON)
 lists the signals and link paths that produced it (see [risk.md](risk.md)).
@@ -25,6 +26,12 @@ by TF-IDF similarity (precision ~0.90 on the labelled pairs; see
 `CYBER_ATTACK`, `FIRE`, `INDUSTRIAL_ACCIDENT`, `POWER_OUTAGE`, `BLOCKADE`, `BANKRUPTCY`
 (mapped from GDELT GKG theme codes; see `ingest/gdelt.py`).
 
+`Requirement` is an engineering requirement read from IBM DOORS Next over OSLC RM
+(see [doors-next.md](doors-next.md)). `text` is the requirement body as plain text (the
+XHTML markup dropped); `tracked_by` lists the URIs of the lifecycle artifacts that track it
+(`oslc_rm:trackedBy`: typically IBM Engineering Workflow Management work items), so a
+requirement can be followed back into the rest of IBM Engineering Lifecycle Management.
+
 Planned: `Person`, `Facility`, `Product`, `Filing`, `RiskFlag`.
 
 ## Link types
@@ -37,6 +44,7 @@ Planned: `Person`, `Facility`, `Product`, `Filing`, `RiskFlag`.
 | `SUPPLIES` | `Company` (supplier) → `Company` (customer) | `extraction_method`, `evidence`, `supplies`, `mentions`, `form`, `accession`, `filing_date` | The customer's annual report states that it obtains goods or services from the supplier |
 | `POSSIBLE_SUPPLIER` | `Company` (supplier) → `Company` (customer) | same as `SUPPLIES` | A low-precision extractor found a supply cue near the name — a lead for review, **not** an assertion |
 | `MENTIONED_IN` | `Company` → `NewsEvent` | `matched_name` | A news article tagged with a disruption theme names the company. A signal, **not** evidence that the company was affected |
+| `REFERENCED_IN` | `Company` → `Requirement` | `matched_name` | The requirement's title or text names the company (e.g. an approved or qualified source). A trace for impact analysis, **not** an assertion that the company supplies anything |
 
 Planned: `OPERATES_AT`.
 
@@ -107,5 +115,7 @@ instructions.
 - Every company has a risk score in [0, 1]; every non-zero score is explained by drivers.
 - Every `NewsEvent` has at least one known event type; `MENTIONED_IN` only points from
   watchlist companies.
+- `Requirement.uri` is unique; `REFERENCED_IN` only points from watchlist companies to
+  existing requirements.
 - Every analyst action has a known type and status, a reason, and evidence; every decided action
   records who decided and when.

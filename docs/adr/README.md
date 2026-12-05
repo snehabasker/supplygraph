@@ -22,3 +22,7 @@ edited to reverse a decision; a new record supersedes it.
 | [0014](0014-pgvector-candidate-generation-opt-in.md) | pgvector candidate generation: measured, kept opt-in | Accepted |
 | [0015](0015-celery-background-jobs.md) | Celery + Redis for on-demand background jobs; Dagster stays the scheduler | Accepted |
 | [0016](0016-agent-path-tools-on-neo4j-and-mcp.md) | Multi-hop agent tools query Neo4j with Cypher; the tools are also served over MCP | Accepted |
+| [0017](0017-typescript-mcp-server-over-http-api.md) | A TypeScript MCP server wraps the read-only HTTP API | Accepted |
+| [0018](0018-a2a-agent-on-the-api.md) | SupplyGraph is also an A2A agent, served by the API | Accepted |
+| [0019](0019-doors-next-requirements-over-oslc.md) | Requirements from IBM DOORS Next over OSLC RM, linked by exact name match | Accepted |
+| [0020](0020-gitlab-duo-uses-the-mcp-servers.md) | GitLab Duo reaches SupplyGraph through the existing MCP servers | Accepted |
