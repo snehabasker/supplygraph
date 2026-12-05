@@ -80,7 +80,7 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: mcp-ts/package-lock.json
-      - run: pip install -e .
+      - run: pip install -e ".[ui]"
       - name: Serve the API on the demo data (for the live contract tests)
         run: |
           supplygraph demo-data
