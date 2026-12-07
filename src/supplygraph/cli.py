@@ -482,12 +482,13 @@ def evaluate_agent(
                    f"{len(g['tool_calls']):>3} tools  {', '.join(failed)}")
 
     def run() -> dict:
+        settings = load_settings()  # loads .env first: the judge's client reads the key now
         llm_judge = None
         if judge:
             from supplygraph.agent.judge import ClaudeJudge
 
             llm_judge = ClaudeJudge(effort=effort)
-        return pipeline.evaluate_agent(load_settings(), eval_dir, effort, case,
+        return pipeline.evaluate_agent(settings, eval_dir, effort, case,
                                        on_case=progress, judge=llm_judge)
 
     report = _claude(run)

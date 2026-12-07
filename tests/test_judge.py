@@ -154,3 +154,41 @@ def test_evaluate_without_a_judge_is_unchanged(graph) -> None:
         graph[0], store=store, now=graph[1], model="fake-model",
         client=FakeClient([reply(text(f"Taiwan [lei:{TSMC}]"))])))
     assert "judge" not in report["summary"] and "judge" not in report["cases"][0]
+
+
+def test_cli_judge_client_sees_key_from_dotenv(monkeypatch, tmp_path) -> None:
+    """Regression: `evaluate-agent --judge` built the judge's client before `load_settings()`
+    had loaded .env, so a key that lives only in .env was invisible to it ("No Claude
+    credentials") while the agent itself, created later, worked."""
+    import os
+
+    from typer.testing import CliRunner
+
+    from supplygraph import cli, pipeline
+    from supplygraph.config import load_settings
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    real_settings = load_settings()
+
+    def fake_load_settings():  # stands in for load_dotenv() reading the key from .env
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "key-from-dotenv")
+        return real_settings
+
+    seen: list[str | None] = []
+
+    def fake_anthropic():
+        seen.append(os.environ.get("ANTHROPIC_API_KEY"))
+        return object()
+
+    summary = {"cases": 0, "pass_rate": None, "citation_recall": None,
+               "citation_grounding": None, "action_precision": None, "action_recall": None,
+               "unrequested_action_cases": 0, "by_category": {}, "tokens": {}}
+    monkeypatch.setattr(cli, "load_settings", fake_load_settings)
+    monkeypatch.setattr(anthropic, "Anthropic", fake_anthropic)
+    monkeypatch.setattr(pipeline, "evaluate_agent", lambda *a, **k: {
+        "model": "m", "effort": "medium", "summary": summary})
+
+    out = CliRunner().invoke(cli.app, ["evaluate-agent", "--judge",
+                                       "--out", str(tmp_path / "report.json")])
+    assert out.exit_code == 0, out.output
+    assert seen == ["key-from-dotenv"]
