@@ -299,6 +299,41 @@ def build_news(con: duckdb.DuckDBPyConnection, gdelt_dir: Path, sec_dir: Path) -
             "company_news": len(links), **stats}
 
 
+REQUIREMENT_COLUMNS = {
+    "uri": "VARCHAR", "identifier": "VARCHAR", "title": "VARCHAR", "text": "VARCHAR",
+    "modified": "TIMESTAMPTZ", "project": "VARCHAR", "tracked_by": "VARCHAR[]",
+}
+
+
+def build_requirements(con: duckdb.DuckDBPyConnection, doors_dir: Path,
+                       sec_dir: Path | None) -> dict[str, int]:
+    """`requirements` from the DOORS Next snapshot, and `company_requirements`: the watchlist
+    companies each requirement names (requirements.py)."""
+    from supplygraph.requirements import match_requirements
+
+    path = doors_dir / "requirements.jsonl"
+    records = list({r["uri"]: r for r in _read_jsonl(path)}.values()) if path.exists() else []
+    columns = ", ".join(f"{name} {kind}" for name, kind in REQUIREMENT_COLUMNS.items())
+    con.execute(f"CREATE OR REPLACE TABLE requirements ({columns})")
+    if records:
+        con.executemany(f"INSERT INTO requirements VALUES "
+                        f"({', '.join('?' * len(REQUIREMENT_COLUMNS))})",
+                        [[r.get(k) for k in REQUIREMENT_COLUMNS] for r in records])
+    links: list[list[str]] = []
+    stats: dict[str, int] = {}
+    if records and table_exists(con, "watchlist"):
+        aliases_path = (sec_dir / "aliases.json") if sec_dir else None
+        aliases = (json.loads(aliases_path.read_text(encoding="utf-8"))
+                   if aliases_path and aliases_path.exists() else {})
+        links, stats = match_requirements(con, records, aliases)
+    con.execute("CREATE OR REPLACE TABLE company_requirements "
+                "(lei VARCHAR, requirement_uri VARCHAR, matched_name VARCHAR)")
+    if links:
+        con.executemany("INSERT INTO company_requirements VALUES (?, ?, ?)", links)
+    log.info("requirements=%d company_requirements=%d", len(records), len(links))
+    return {"requirements": len(records), "company_requirements": len(links), **stats}
+
+
 def build_all(
     con: duckdb.DuckDBPyConnection,
     gleif_dir: Path,
@@ -306,6 +341,7 @@ def build_all(
     sec_dir: Path | None = None,
     gdelt_dir: Path | None = None,
     actions_log: Path | None = None,
+    doors_dir: Path | None = None,
 ) -> dict:
     companies, ownership = build_gleif(con, gleif_dir)
     sanctions = build_sanctions(con, sanctions_csv)
@@ -326,4 +362,8 @@ def build_all(
         if gdelt_dir is not None:
             news = build_news(con, gdelt_dir, sec_dir)
             counts |= {"news_events": news["news_events"], "company_news": news["company_news"]}
+    if doors_dir is not None and (doors_dir / "requirements.jsonl").exists():
+        req = build_requirements(con, doors_dir, sec_dir)
+        counts |= {"requirements": req["requirements"],
+                   "company_requirements": req["company_requirements"]}
     return counts

@@ -94,6 +94,15 @@ def ingest_news(settings: Settings, hours: float = 24, end: datetime | None = No
         return gdelt.ingest_news(client, end or datetime.now(UTC), hours, settings.gdelt_dir)
 
 
+def ingest_doors(settings: Settings, project: str | None = None) -> dict:
+    """Requirements from IBM DOORS Next over OSLC RM (DOORS_* settings in .env)."""
+    from supplygraph.ingest import doors
+
+    config = doors.DoorsConfig.from_env(project)
+    with doors.DoorsClient(config, settings.user_agent) as client:
+        return doors.ingest_requirements(client, settings.doors_dir)
+
+
 def ingest_sanctions(settings: Settings) -> Path:
     return opensanctions.download(
         settings.opensanctions_url, settings.sanctions_csv, settings.user_agent
@@ -103,7 +112,8 @@ def ingest_sanctions(settings: Settings) -> Path:
 def build(settings: Settings) -> dict[str, int]:
     with warehouse.connect(settings.warehouse_path) as con:
         return warehouse.build_all(con, settings.gleif_dir, settings.sanctions_csv,
-                                   settings.sec_dir, settings.gdelt_dir, settings.actions_log)
+                                   settings.sec_dir, settings.gdelt_dir, settings.actions_log,
+                                   settings.doors_dir)
 
 
 def resolve_entities(settings: Settings, use_llm: bool = False) -> dict[str, int]:

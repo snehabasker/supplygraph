@@ -67,6 +67,11 @@ class Settings:
         return self.raw_dir / "gdelt"
 
     @property
+    def doors_dir(self) -> Path:
+        """DOORS Next requirements snapshot (ingest/doors.py)."""
+        return self.raw_dir / "doors"
+
+    @property
     def sanctions_csv(self) -> Path:
         return self.raw_dir / "opensanctions" / "targets.simple.csv"
 
