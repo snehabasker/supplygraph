@@ -678,6 +678,52 @@ def load_graph(batch_size: int = typer.Option(1000, min=1)) -> None:
         typer.echo(f"{label:<22}{n:>8}")
 
 
+@app.command("export-rdf")
+def export_rdf(
+    validate: bool = typer.Option(True, help="SHACL-validate against rdf/shapes.ttl."),
+    parity: bool = typer.Option(True, help="Check SPARQL answers against the warehouse gold."),
+) -> None:
+    """Export the warehouse as RDF (OWL ontology, N-Triples, Oxigraph store). Exits 1 on SHACL
+    violations or SPARQL/gold mismatches."""
+    report = pipeline.export_rdf(load_settings(), validate_shapes=validate, check_parity=parity)
+    for label, n in report["counts"].items():
+        typer.echo(f"{label:<24}{n:>8}")
+    typer.echo(f"{'store_quads':<24}{report['store_quads']:>8}")
+    failed = False
+    if validate:
+        violations = report["shacl_violations"]
+        typer.echo(f"SHACL: {'conforms' if not violations else f'{len(violations)} violations'}")
+        for v in violations[:20]:
+            typer.echo(f"  {v['message']}  <{v['focus']}>")
+        failed |= bool(violations)
+    if parity:
+        p = report["parity"]
+        typer.echo(f"SPARQL vs gold: {p['questions'] - len(p['mismatches'])}/{p['questions']} "
+                   f"questions agree")
+        for m in p["mismatches"][:20]:
+            typer.echo(f"  {m['family']} {m['lei']}: gold={m['gold']} sparql={m['sparql']}")
+        failed |= bool(p["mismatches"])
+    if failed:
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def sparql(query: str = typer.Argument(
+        ..., help="A SELECT query, or a path to a .rq file. Prefixes sg:, company:, "
+                  "sanction:, news:, gleif-L2: are predeclared.")) -> None:
+    """Run a SPARQL SELECT on the Oxigraph store written by `export-rdf`."""
+    path = Path(query)
+    text = path.read_text(encoding="utf-8") if path.suffix == ".rq" and path.exists() else query
+    try:
+        variables, rows = pipeline.sparql(load_settings(), text)
+    except ValueError as e:
+        typer.echo(str(e).splitlines()[0], err=True)
+        raise typer.Exit(code=2) from e
+    typer.echo("	".join(variables))
+    for row in rows:
+        typer.echo("	".join("" if v is None else v for v in row))
+
+
 @app.command("run-all")
 def run_all(
     seeds: Path = typer.Option(DEFAULT_SEEDS),

@@ -478,3 +478,24 @@ def load_graph(settings: Settings, batch_size: int = 1000) -> dict[str, int]:
             return graph.load_graph(con, driver, batch_size=batch_size)
     finally:
         driver.close()
+
+
+def export_rdf(settings: Settings, validate_shapes: bool = True,
+               check_parity: bool = True) -> dict:
+    """The warehouse as RDF in `<data_dir>/rdf` (N-Triples + OWL ontology + Oxigraph store),
+    SHACL-validated, with SPARQL parity against the graph-bench gold (docs/rdf.md)."""
+    from supplygraph import rdf
+
+    with _read_only(settings) as con:
+        return rdf.export(con, settings.data_dir / "rdf", validate_shapes=validate_shapes,
+                          check_parity=check_parity)
+
+
+def sparql(settings: Settings, query: str) -> tuple[list[str], list[list[str | None]]]:
+    """An ad-hoc SELECT on the Oxigraph store written by `export_rdf`."""
+    from supplygraph import rdf
+
+    store_dir = settings.data_dir / "rdf" / "oxigraph"
+    if not store_dir.exists():
+        raise FileNotFoundError(f"{store_dir} not found; run `supplygraph export-rdf` first")
+    return rdf.sparql(rdf.open_store(store_dir), query)

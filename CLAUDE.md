@@ -19,6 +19,9 @@
   module's `PROMPT_VERSION`, then `supplygraph prompts --update` (a test enforces it).
 - `evaluate-agent --judge` adds the LLM judge; it is advisory — never gate on it until its
   disagreements with the rules have been labelled.
+- RDF: `supplygraph export-rdf` (OWL + N-Triples + Oxigraph in `data/rdf`, SHACL, SPARQL-vs-gold
+  parity; exits 1 on either failing); `supplygraph sparql '<SELECT>'`. Changing `docs/ontology.md`
+  means updating `rdf/ontology.ttl` and `rdf/shapes.ttl` too (tests check the vocabulary).
 - Neo4j: `docker compose up -d --wait`; queries via `docker exec -i supplygraph-neo4j cypher-shell` (pipe from bash, not PowerShell — PowerShell adds a BOM)
 
 ## Definition of done (every change)

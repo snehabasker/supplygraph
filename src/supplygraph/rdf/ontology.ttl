@@ -1,0 +1,243 @@
+# SupplyGraph ontology (OWL 2), the RDF rendering of docs/ontology.md (v0.5).
+#
+# docs/ontology.md stays the contract; this file must say the same thing (tests/test_rdf.py
+# checks that every predicate the exporter writes is declared here, and vice versa).
+#
+# Modelling choices (see docs/adr/0021-rdf-view-of-the-graph.md):
+# * Every link exists twice: a plain triple for traversal (company sg:supplies company), and a
+#   link record (a node) carrying the link's properties: evidence, method, confidence. This is
+#   the same reification GLEIF uses for accounting consolidation in its L2 ontology.
+# * Ownership records reuse GLEIF's own L2 classes and properties instead of minting new ones.
+# * Certainty lives in the type, as in the property graph (ADR 0003): an asserted supply link
+#   and a supply lead are disjoint classes, as are a sanctions match and a review candidate.
+
+@prefix sg:        <https://snehabasker.github.io/supplygraph/ontology#> .
+@prefix owl:       <http://www.w3.org/2002/07/owl#> .
+@prefix rdf:       <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs:      <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:       <http://www.w3.org/2001/XMLSchema#> .
+@prefix dcterms:   <http://purl.org/dc/terms/> .
+@prefix gleif-L1:  <https://www.gleif.org/ontology/L1/> .
+@prefix gleif-L2:  <https://www.gleif.org/ontology/L2/> .
+@prefix gleif-base: <https://www.gleif.org/ontology/Base/> .
+@prefix oslc_rm:   <http://open-services.net/ns/rm#> .
+
+<https://snehabasker.github.io/supplygraph/ontology>
+    a owl:Ontology ;
+    rdfs:label "SupplyGraph ontology" ;
+    owl:versionInfo "0.5" ;
+    dcterms:description "Supplier risk: corporate ownership, sanctions, supply links, news and engineering requirements." ;
+    rdfs:seeAlso <https://www.gleif.org/ontology/L1/> , <https://www.gleif.org/ontology/L2/> .
+
+# --- object types --------------------------------------------------------------------------
+
+sg:Company a owl:Class ;
+    rdfs:subClassOf gleif-L1:LegalEntity ;
+    rdfs:label "Company" ;
+    rdfs:comment "A legal entity identified by its LEI (ISO 17442), from GLEIF." .
+
+sg:SanctionedEntity a owl:Class ;
+    rdfs:label "Sanctioned entity" ;
+    rdfs:comment "A sanctions record from OpenSanctions." .
+
+sg:NewsEvent a owl:Class ;
+    rdfs:label "News event" ;
+    rdfs:comment "A GDELT GKG record tagged with a supply-disruption theme." .
+
+sg:Requirement a owl:Class ;
+    rdfs:subClassOf oslc_rm:Requirement ;
+    rdfs:label "Requirement" ;
+    rdfs:comment "An engineering requirement read from IBM DOORS Next over OSLC RM; its IRI is the OSLC resource URI." .
+
+sg:Company owl:disjointWith sg:SanctionedEntity , sg:NewsEvent , sg:Requirement .
+
+# --- link records (reified links: one node per link, carrying its properties) --------------
+
+sg:LinkRecord a owl:Class ;
+    rdfs:label "Link record" ;
+    rdfs:comment "A link and its properties. sg:linkSource and sg:linkTarget name its two ends; the same link also exists as a plain triple." .
+
+sg:SupplyAssertion a owl:Class ; rdfs:subClassOf sg:LinkRecord ;
+    rdfs:label "SUPPLIES" ;
+    rdfs:comment "The customer's annual report states that it obtains goods or services from the supplier (LLM extraction)." .
+sg:SupplyLead a owl:Class ; rdfs:subClassOf sg:LinkRecord ;
+    rdfs:label "POSSIBLE_SUPPLIER" ;
+    rdfs:comment "A rule-based extractor found a supply cue near the name: a lead for review, not an assertion." .
+sg:SupplyAssertion owl:disjointWith sg:SupplyLead .
+
+sg:SanctionsMatch a owl:Class ; rdfs:subClassOf sg:LinkRecord ;
+    rdfs:label "SANCTIONED_AS" ;
+    rdfs:comment "The company and the sanctions record are the same real-world entity." .
+sg:SanctionsCandidate a owl:Class ; rdfs:subClassOf sg:LinkRecord ;
+    rdfs:label "POSSIBLE_SANCTIONS_MATCH" ;
+    rdfs:comment "An unresolved candidate awaiting analyst review: not an assertion of identity." .
+sg:SanctionsMatch owl:disjointWith sg:SanctionsCandidate .
+
+sg:NewsMention a owl:Class ; rdfs:subClassOf sg:LinkRecord ;
+    rdfs:label "MENTIONED_IN" ;
+    rdfs:comment "A disruption-tagged news article names the company: a signal, not evidence the company was affected." .
+
+sg:RequirementReference a owl:Class ; rdfs:subClassOf sg:LinkRecord ;
+    rdfs:label "REFERENCED_IN" ;
+    rdfs:comment "The requirement's title or text names the company: a trace for impact analysis." .
+
+# Ownership records are gleif-L2:DirectConsolidation / gleif-L2:UltimateConsolidation
+# individuals linked with gleif-L2:hasChild and gleif-L2:hasParent (GLEIF's own L2 terms).
+
+sg:linkSource a owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain sg:LinkRecord ; rdfs:range sg:Company ;
+    rdfs:label "link source" .
+sg:linkTarget a owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain sg:LinkRecord ;
+    rdfs:label "link target" .
+
+# --- links as plain triples (for traversal) ------------------------------------------------
+
+sg:ownedBy a owl:ObjectProperty ;
+    rdfs:domain sg:Company ; rdfs:range sg:Company ;
+    rdfs:label "OWNED_BY" ;
+    rdfs:comment "Accounting consolidation parent, as reported to GLEIF." .
+sg:directlyOwnedBy a owl:ObjectProperty ; rdfs:subPropertyOf sg:ownedBy ;
+    rdfs:label "OWNED_BY (DIRECT)" .
+sg:ultimatelyOwnedBy a owl:ObjectProperty ; rdfs:subPropertyOf sg:ownedBy ;
+    rdfs:label "OWNED_BY (ULTIMATE)" .
+sg:ownedBy a owl:IrreflexiveProperty .
+
+sg:supplies a owl:ObjectProperty, owl:IrreflexiveProperty ;
+    rdfs:domain sg:Company ; rdfs:range sg:Company ;
+    rdfs:label "SUPPLIES" .
+sg:possiblySupplies a owl:ObjectProperty, owl:IrreflexiveProperty ;
+    rdfs:domain sg:Company ; rdfs:range sg:Company ;
+    rdfs:label "POSSIBLE_SUPPLIER" .
+
+sg:sanctionedAs a owl:ObjectProperty ;
+    rdfs:domain sg:Company ; rdfs:range sg:SanctionedEntity ;
+    rdfs:label "SANCTIONED_AS" .
+sg:possibleSanctionsMatch a owl:ObjectProperty ;
+    rdfs:domain sg:Company ; rdfs:range sg:SanctionedEntity ;
+    rdfs:label "POSSIBLE_SANCTIONS_MATCH" .
+
+sg:mentionedIn a owl:ObjectProperty ;
+    rdfs:domain sg:Company ; rdfs:range sg:NewsEvent ;
+    rdfs:label "MENTIONED_IN" .
+sg:referencedIn a owl:ObjectProperty ;
+    rdfs:domain sg:Company ; rdfs:range sg:Requirement ;
+    rdfs:label "REFERENCED_IN" .
+
+sg:trackedBy a owl:ObjectProperty ;
+    rdfs:domain sg:Requirement ;
+    rdfs:seeAlso oslc_rm:trackedBy ;
+    rdfs:label "tracked by" ;
+    rdfs:comment "Lifecycle artifacts (e.g. EWM work items) that track the requirement." .
+
+# --- Company properties --------------------------------------------------------------------
+
+sg:lei a owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain sg:Company ; rdfs:range xsd:string ; rdfs:label "LEI" .
+sg:legalName a owl:DatatypeProperty ; rdfs:subPropertyOf gleif-L1:hasLegalName ;
+    rdfs:domain sg:Company ; rdfs:range xsd:string ; rdfs:label "legal name" .
+sg:otherName a owl:DatatypeProperty ;
+    rdfs:domain sg:Company ; rdfs:range xsd:string ; rdfs:label "other name" .
+sg:registeredAs a owl:DatatypeProperty ;
+    rdfs:domain sg:Company ; rdfs:range xsd:string ; rdfs:label "local register number" .
+sg:jurisdiction a owl:DatatypeProperty ;
+    rdfs:domain sg:Company ; rdfs:range xsd:string ;
+    rdfs:seeAlso gleif-base:hasLegalJurisdiction ;
+    rdfs:label "jurisdiction (ISO 3166 code)" .
+sg:legalCountry a owl:DatatypeProperty ;
+    rdfs:domain sg:Company ; rdfs:range xsd:string ; rdfs:label "legal address country" .
+sg:hqCountry a owl:DatatypeProperty ;
+    rdfs:domain sg:Company ; rdfs:range xsd:string ; rdfs:label "headquarters country" .
+sg:entityStatus a owl:DatatypeProperty ;
+    rdfs:domain sg:Company ; rdfs:range xsd:string ;
+    rdfs:seeAlso gleif-base:hasEntityStatus ;
+    rdfs:label "entity status (ACTIVE | INACTIVE)" .
+sg:watchlist a owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain sg:Company ; rdfs:range xsd:boolean ; rdfs:label "on the watchlist" .
+sg:riskScore a owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain sg:Company ; rdfs:range xsd:double ; rdfs:label "risk score in [0, 1]" .
+sg:ownRisk a owl:DatatypeProperty ;
+    rdfs:domain sg:Company ; rdfs:range xsd:double ; rdfs:label "own risk" .
+sg:inheritedRisk a owl:DatatypeProperty ;
+    rdfs:domain sg:Company ; rdfs:range xsd:double ; rdfs:label "inherited risk" .
+sg:riskDrivers a owl:DatatypeProperty ;
+    rdfs:domain sg:Company ; rdfs:range rdf:JSON ; rdfs:label "risk drivers (JSON)" .
+
+# --- SanctionedEntity properties -----------------------------------------------------------
+
+sg:sanctionId a owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain sg:SanctionedEntity ; rdfs:range xsd:string ; rdfs:label "OpenSanctions id" .
+sg:name a owl:DatatypeProperty ;
+    rdfs:domain sg:SanctionedEntity ; rdfs:range xsd:string ; rdfs:label "name" .
+sg:ftmSchema a owl:DatatypeProperty ;
+    rdfs:domain sg:SanctionedEntity ; rdfs:range xsd:string ; rdfs:label "FollowTheMoney schema" .
+sg:country a owl:DatatypeProperty ;
+    rdfs:domain sg:SanctionedEntity ; rdfs:range xsd:string ; rdfs:label "country" .
+sg:sanctionsText a owl:DatatypeProperty ;
+    rdfs:domain sg:SanctionedEntity ; rdfs:range xsd:string ; rdfs:label "sanctions" .
+sg:programId a owl:DatatypeProperty ;
+    rdfs:domain sg:SanctionedEntity ; rdfs:range xsd:string ; rdfs:label "sanctions program" .
+sg:dataset a owl:DatatypeProperty ;
+    rdfs:domain sg:SanctionedEntity ; rdfs:range xsd:string ; rdfs:label "source list" .
+sg:lastSeen a owl:DatatypeProperty ;
+    rdfs:domain sg:SanctionedEntity ; rdfs:range xsd:string ; rdfs:label "last seen" .
+
+# --- NewsEvent properties ------------------------------------------------------------------
+
+sg:eventId a owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain sg:NewsEvent ; rdfs:range xsd:string ; rdfs:label "GDELT GKG record id" .
+sg:publishedAt a owl:DatatypeProperty ;
+    rdfs:domain sg:NewsEvent ; rdfs:range xsd:dateTime ; rdfs:label "published at" .
+sg:title a owl:DatatypeProperty ; rdfs:range xsd:string ; rdfs:label "title" .
+sg:url a owl:DatatypeProperty ;
+    rdfs:domain sg:NewsEvent ; rdfs:range xsd:anyURI ; rdfs:label "url" .
+sg:domain a owl:DatatypeProperty ;
+    rdfs:domain sg:NewsEvent ; rdfs:range xsd:string ; rdfs:label "web domain" .
+sg:eventType a owl:DatatypeProperty ;
+    rdfs:domain sg:NewsEvent ; rdfs:range xsd:string ; rdfs:label "disruption type" .
+sg:tone a owl:DatatypeProperty ;
+    rdfs:domain sg:NewsEvent ; rdfs:range xsd:double ; rdfs:label "GDELT tone" .
+sg:location a owl:DatatypeProperty ;
+    rdfs:domain sg:NewsEvent ; rdfs:range xsd:string ; rdfs:label "location" .
+sg:copies a owl:DatatypeProperty ;
+    rdfs:domain sg:NewsEvent ; rdfs:range xsd:integer ; rdfs:label "syndicated copies merged" .
+
+# --- Requirement properties ----------------------------------------------------------------
+
+sg:identifier a owl:DatatypeProperty ;
+    rdfs:domain sg:Requirement ; rdfs:range xsd:string ; rdfs:label "identifier" .
+sg:text a owl:DatatypeProperty ;
+    rdfs:domain sg:Requirement ; rdfs:range xsd:string ; rdfs:label "text" .
+sg:modified a owl:DatatypeProperty ;
+    rdfs:domain sg:Requirement ; rdfs:range xsd:dateTime ; rdfs:label "modified" .
+sg:project a owl:DatatypeProperty ;
+    rdfs:domain sg:Requirement ; rdfs:range xsd:string ; rdfs:label "project" .
+
+# --- link record properties ----------------------------------------------------------------
+
+sg:extractionMethod a owl:DatatypeProperty ;
+    rdfs:range xsd:string ; rdfs:label "extraction method (LLM | RULES)" .
+sg:evidence a owl:DatatypeProperty ;
+    rdfs:range xsd:string ; rdfs:label "verbatim evidence sentence" .
+sg:suppliedGoods a owl:DatatypeProperty ;
+    rdfs:range xsd:string ; rdfs:label "what is supplied" .
+sg:mentions a owl:DatatypeProperty ;
+    rdfs:range xsd:integer ; rdfs:label "mentions" .
+sg:form a owl:DatatypeProperty ;
+    rdfs:range xsd:string ; rdfs:label "filing form" .
+sg:accession a owl:DatatypeProperty ;
+    rdfs:range xsd:string ; rdfs:label "SEC accession number" .
+sg:filingDate a owl:DatatypeProperty ;
+    rdfs:range xsd:string ; rdfs:label "filing date" .
+sg:matchMethod a owl:DatatypeProperty ;
+    rdfs:range xsd:string ; rdfs:label "match method" .
+sg:confidence a owl:DatatypeProperty ;
+    rdfs:range xsd:double ; rdfs:label "confidence" .
+sg:matchEvidence a owl:DatatypeProperty ;
+    rdfs:range rdf:JSON ; rdfs:label "match evidence (JSON)" .
+sg:score a owl:DatatypeProperty ;
+    rdfs:range xsd:double ; rdfs:label "candidate score" .
+sg:countryRelation a owl:DatatypeProperty ;
+    rdfs:range xsd:string ; rdfs:label "country relation" .
+sg:matchedName a owl:DatatypeProperty ;
+    rdfs:range xsd:string ; rdfs:label "matched name" .
