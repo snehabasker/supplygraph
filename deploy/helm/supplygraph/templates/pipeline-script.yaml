@@ -15,8 +15,11 @@ data:
     mkdir -p /data/work
     echo '{"message": "pipeline: starting run-all"}'
     supplygraph run-all --skip-graph
+    # The publish lock is shared with the worker's staged publish (publish.py): a worker job
+    # that started from the old warehouse sees the swap and re-runs on this one.
     cp /data/work/warehouse.duckdb /data/warehouse.duckdb.next
-    mv -f /data/warehouse.duckdb.next /data/warehouse.duckdb
+    flock -w 600 /data/warehouse.duckdb.publish.lock \
+      mv -f /data/warehouse.duckdb.next /data/warehouse.duckdb
     echo '{"message": "pipeline: published /data/warehouse.duckdb"}'
     {{- if .Values.pipeline.loadGraph }}
     SUPPLYGRAPH_DATA_DIR=/data supplygraph load-graph

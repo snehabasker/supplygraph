@@ -327,7 +327,7 @@ frontend development, `npm run dev` in `web/` proxies `/api` to a running `suppl
 ## Deploy and operate
 
 ```powershell
-docker build -t supplygraph:0.8.0 .
+docker build -t supplygraph:0.9.0 .
 helm install sg deploy/helm/supplygraph -n supplygraph --create-namespace --set api.token.existingSecret=<secret>
 helm test sg -n supplygraph
 ```
@@ -342,7 +342,16 @@ helm test sg -n supplygraph
   optional PrometheusRule alerts when risk scores go stale. Logs are JSON.
 - **Write protection.** Writes need an API token; without one, a deployed server is read-only.
 
-Verified on a kind cluster: install, `helm test`, token auth, and one real pipeline run. See
+- **Background jobs in the cluster.** Approving a match decision queues `resolve` on a Celery
+  worker; it changes a copy of the warehouse and swaps it in, so the explorer keeps serving.
+  Redis (append-only) and, optionally, Neo4j run in the release.
+- **Locked down.** Every pod passes Pod Security "restricted"; NetworkPolicies deny
+  ingress except the paths the app uses.
+- **Terraform + CI.** `deploy/terraform` creates a kind cluster and the release; CI applies it
+  and runs `deploy/e2e.sh`, which kills the worker mid-job and restarts Redis.
+
+Verified on a kind cluster: install, `helm test`, token auth, one real pipeline run, and the
+M18 end-to-end and failure checks ([ADR 0022](docs/adr/0022-kubernetes-worker-staged-publish-terraform.md)). See
 [deploy/README.md](deploy/README.md) for the guide, [docs/adr/](docs/adr/) for the
 architecture decision records, and [docs/demo.md](docs/demo.md) for a five-minute walkthrough.
 
@@ -393,6 +402,7 @@ Neo4j service container on every push and PR.
 - [x] **M14 — A2A agent:** SupplyGraph served as an Agent2Agent agent (spec 1.0 + 0.3 compat) from the API: Agent Card, deterministic risk-brief and scenario skills, the LLM `ask` skill under the API's write policy, input-required on ambiguous names
 - [x] **M15 — IBM DOORS Next:** requirements ingested over OSLC RM (discovery chain, paging, Jazz form/Basic auth, configuration context), linked to the companies they name, loaded into Neo4j with ELM work-item traces (tested against a fake Jazz server; live run pending server access)
 - [x] **M16 — GitLab Duo:** Duo MCP config for both MCP servers with name-approved read-only tools, project rules for Duo, and a GitLab CI pipeline mirroring GitHub CI (all checked by tests)
+- [x] **M18 — Kubernetes, for real:** the Celery worker, Redis and Neo4j in the Helm chart; approving a match decision queues `resolve`, which works on a copy of the warehouse and swaps it in atomically (the API keeps serving); Pod Security "restricted", default-deny NetworkPolicies; Terraform creates a kind cluster and the release; CI deploys and tests failover (worker pod killed mid-job → requeued, Redis restart → job survives)
 
 ## Data & licensing
 

@@ -44,11 +44,22 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 - name: OPENSANCTIONS_URL
   value: {{ . | quote }}
 {{- end }}
-{{- with .Values.neo4j.uri }}
+{{- with include "supplygraph.neo4jUri" . }}
 - name: NEO4J_URI
   value: {{ . | quote }}
 - name: NEO4J_USER
   value: {{ $.Values.neo4j.user | quote }}
+{{- end }}
+{{- if .Values.neo4j.bundled.enabled }}
+- name: NEO4J_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "supplygraph.neo4jSecret" . }}
+      key: password
+{{- end }}
+{{- with include "supplygraph.brokerUrl" . }}
+- name: CELERY_BROKER_URL
+  value: {{ . | quote }}
 {{- end }}
 {{- end }}
 
@@ -58,4 +69,36 @@ envFrom:
   - secretRef:
       name: {{ .Values.secrets.existingSecret | default (printf "%s-env" (include "supplygraph.fullname" .)) }}
 {{- end }}
+{{- end }}
+
+{{/* Background jobs (docs/adr/0022): a broker URL means the worker runs and the API queues
+     `resolve` after match decisions. */}}
+{{- define "supplygraph.brokerUrl" -}}
+{{- if .Values.redis.enabled }}redis://{{ include "supplygraph.fullname" . }}-redis:{{ .Values.redis.port }}/0
+{{- else }}{{ .Values.redis.externalUrl }}{{ end }}
+{{- end }}
+
+{{- define "supplygraph.workerOn" -}}
+{{- if and .Values.worker.enabled (include "supplygraph.brokerUrl" .) }}true{{ end }}
+{{- end }}
+
+{{/* Neo4j: the bundled StatefulSet, or an existing instance at neo4j.uri. */}}
+{{- define "supplygraph.neo4jUri" -}}
+{{- if .Values.neo4j.bundled.enabled }}bolt://{{ include "supplygraph.fullname" . }}-neo4j:7687
+{{- else }}{{ .Values.neo4j.uri }}{{ end }}
+{{- end }}
+
+{{- define "supplygraph.neo4jSecret" -}}
+{{ .Values.neo4j.bundled.auth.existingSecret | default (printf "%s-neo4j" (include "supplygraph.fullname" .)) }}
+{{- end }}
+
+{{/* Same node as the API pod: the data volume is ReadWriteOnce. */}}
+{{- define "supplygraph.apiAffinity" -}}
+podAffinity:
+  requiredDuringSchedulingIgnoredDuringExecution:
+    - labelSelector:
+        matchLabels:
+          {{- include "supplygraph.selector" . | nindent 10 }}
+          app.kubernetes.io/component: api
+      topologyKey: kubernetes.io/hostname
 {{- end }}

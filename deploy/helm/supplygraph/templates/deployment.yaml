@@ -49,6 +49,11 @@ spec:
           args: ["serve", "--host", "0.0.0.0", "--port", "{{ .Values.api.port }}"]
           env:
             {{- include "supplygraph.env" . | nindent 12 }}
+            {{- if include "supplygraph.workerOn" . }}
+            # Approving a match decision queues `resolve` on the worker (docs/adr/0022).
+            - name: SUPPLYGRAPH_ENQUEUE_RESOLVE
+              value: "1"
+            {{- end }}
             {{- if include "supplygraph.hasToken" . }}
             - name: SUPPLYGRAPH_API_TOKEN
               valueFrom:

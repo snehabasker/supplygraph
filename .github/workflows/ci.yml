@@ -42,6 +42,7 @@ jobs:
           python-version: "3.11"
           cache: pip
       - run: pip install -e ".[dev]"
+      - uses: azure/setup-helm@v4  # tests/test_helm_chart.py renders the chart
       - name: Lint
         run: ruff check .
       - name: Validate Dagster definitions
@@ -109,6 +110,9 @@ jobs:
             --set ingress.enabled=true --set secrets.values.SEC_USER_AGENT=y \
             --set pipeline.loadGraph=true --set neo4j.uri=bolt://neo4j:7687
           helm template sg deploy/helm/supplygraph --set api.token.value=x > /dev/null
+          helm lint deploy/helm/supplygraph --set neo4j.bundled.enabled=true \
+            --set neo4j.bundled.auth.password=x --set redis.enabled=false \
+            --set redis.externalUrl=redis://cache:6379/0 --set networkPolicy.enabled=false
       - name: Build the image
         run: docker build -t supplygraph:ci .
       - name: Smoke-test the image (demo data, read-only rootfs)
@@ -121,3 +125,43 @@ jobs:
           curl -fs localhost:8000/metrics | grep -q 'supplygraph_rows{kind="companies"} 278.0'
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8000/api/ask \
             -H 'Content-Type: application/json' -d '{"question":"q"}')" = 403
+      # M18: deploy to a throwaway kind cluster with Terraform, then the end-to-end and failure
+      # checks (deploy/e2e.sh): decision -> queued job, worker pod killed mid-job, Redis
+      # restart, NetworkPolicy, Pod Security "restricted", Neo4j load.
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false  # keep `terraform output -raw` clean
+      - uses: helm/kind-action@v1
+        with:
+          install_only: true  # the kind CLI, for `kind load docker-image`
+          # kind 0.31 cannot load images into the default node image (containerd config v4); 0.33 is tested.
+          version: v0.33.0
+          kubectl_version: v1.37.0
+      - name: Terraform - format and validate
+        working-directory: deploy/terraform
+        run: |
+          terraform fmt -check -recursive
+          terraform init -input=false
+          terraform validate
+      - name: Terraform - kind cluster + Helm release
+        working-directory: deploy/terraform
+        run: |
+          terraform apply -auto-approve -input=false -var image_tag=ci \
+            -var "image_id=$(docker image inspect -f '{{.Id}}' supplygraph:ci)"
+      - name: End-to-end and failure checks
+        run: |
+          export KUBECONFIG=$PWD/deploy/terraform/kubeconfig
+          export API_TOKEN=$(terraform -chdir=deploy/terraform output -raw api_token)
+          bash deploy/e2e.sh
+      - name: Cluster state on failure
+        if: failure()
+        run: |
+          export KUBECONFIG=$PWD/deploy/terraform/kubeconfig
+          k="kubectl --context kind-supplygraph -n supplygraph"
+          $k get pods,pvc,events -o wide || true
+          $k describe pods || true
+          for p in $($k get pods -o name); do echo "== $p"; $k logs --all-containers --tail=100 $p || true; done
+      - name: Terraform - destroy
+        if: always()
+        working-directory: deploy/terraform
+        run: terraform destroy -auto-approve -input=false -var image_tag=ci || true

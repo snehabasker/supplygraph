@@ -71,9 +71,14 @@
   link type never by color alone. Look at a screenshot after UI changes.
 
 ## Deployment
-- Image: `docker build -t supplygraph:0.8.0 .`; chart: `helm lint deploy/helm/supplygraph`.
+- Image: `docker build -t supplygraph:0.9.0 .`; chart: `helm lint deploy/helm/supplygraph`.
   Test-deploy only to a dedicated kind cluster (`kind-supplygraph`), always with an explicit
   `--kube-context`; never to other projects' clusters.
+- Terraform: `deploy/terraform` creates that cluster and the release (`terraform apply -var image_id=...`);
+  then `deploy/e2e.sh` (needs a fresh cluster: it decides the demo's ER candidates). Chart changes must
+  keep `tests/test_helm_chart.py` passing (Pod Security "restricted", one warehouse writer, shared publish lock).
+- Anything that writes a *served* warehouse must use `publish.staged` (copy, change, atomic swap), never
+  a read-write connection on the live file: the API reads it on every request.
 - The API's write mode (open / token / off) is a security boundary (docs/adr/0010): new write
   endpoints must depend on `require_write`.
 - Changing a recorded decision means writing a new ADR in `docs/adr/` that supersedes the old.

@@ -26,3 +26,4 @@ edited to reverse a decision; a new record supersedes it.
 | [0018](0018-a2a-agent-on-the-api.md) | SupplyGraph is also an A2A agent, served by the API | Accepted |
 | [0019](0019-doors-next-requirements-over-oslc.md) | Requirements from IBM DOORS Next over OSLC RM, linked by exact name match | Accepted |
 | [0020](0020-gitlab-duo-uses-the-mcp-servers.md) | GitLab Duo reaches SupplyGraph through the existing MCP servers | Accepted |
+| [0022](0022-kubernetes-worker-staged-publish-terraform.md) | Kubernetes: the worker in the cluster, staged publish, Terraform, tested failover | Accepted |

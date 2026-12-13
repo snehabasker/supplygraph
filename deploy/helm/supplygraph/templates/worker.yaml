@@ -1,0 +1,76 @@
+{{- if include "supplygraph.workerOn" . }}
+{{- /* One worker for the `warehouse` queue. Concurrency 1 and replicas 1 are not tunable:
+       DuckDB has a single writer, and the data volume is ReadWriteOnce (docs/adr/0022). */}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "supplygraph.fullname" . }}-worker
+  labels:
+    {{- include "supplygraph.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "supplygraph.selector" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      labels:
+        {{- include "supplygraph.selector" . | nindent 8 }}
+        app.kubernetes.io/component: worker
+      annotations:
+        checksum/config: {{ toJson .Values.config | sha256sum | trunc 16 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
+      affinity: {{- include "supplygraph.apiAffinity" . | nindent 8 }}
+      containers:
+        - name: worker
+          image: {{ include "supplygraph.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          args: ["worker", "--queues", "warehouse", "--concurrency", "1", "--pool", "prefork"]
+          env:
+            {{- include "supplygraph.env" . | nindent 12 }}
+            # The API reads this warehouse: change a copy, then swap it in (publish.py).
+            - name: SUPPLYGRAPH_STAGED_PUBLISH
+              value: "1"
+            # Kubernetes stops pods with SIGTERM, which Celery treats as a warm shutdown (wait
+            # for the job, however long). As SIGQUIT it is a soft shutdown instead: the job gets
+            # 20 s (worker.SOFT_SHUTDOWN_SECONDS), then goes back on the queue for the new pod.
+            - name: REMAP_SIGTERM
+              value: SIGQUIT
+          {{- include "supplygraph.envFrom" . | nindent 10 }}
+          # The worker has no port: liveness asks it over the broker whether it still answers.
+          startupProbe:
+            exec:
+              command: ["sh", "-c", "celery -A supplygraph.worker inspect ping -t 10 -d supplygraph-warehouse@$HOSTNAME"]
+            periodSeconds: 10
+            timeoutSeconds: 25
+            failureThreshold: 12
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "celery -A supplygraph.worker inspect ping -t 10 -d supplygraph-warehouse@$HOSTNAME"]
+            periodSeconds: 60
+            timeoutSeconds: 25
+            failureThreshold: 3
+          resources: {{- toYaml .Values.worker.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "supplygraph.claim" . }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+{{- end }}

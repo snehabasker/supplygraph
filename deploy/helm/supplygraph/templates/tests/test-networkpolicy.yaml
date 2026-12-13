@@ -1,0 +1,37 @@
+{{- if and .Values.networkPolicy.enabled .Values.redis.enabled (include "supplygraph.workerOn" .) }}
+{{- /* A pod of the release that is neither the API nor the worker must not reach Redis.
+       Fails if the connection succeeds: either the policy is wrong or the cluster's CNI
+       does not enforce NetworkPolicy. */}}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "supplygraph.fullname" . }}-test-networkpolicy
+  labels:
+    {{- include "supplygraph.labels" . | nindent 4 }}
+    app.kubernetes.io/component: test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  securityContext: {{- toYaml .Values.podSecurityContext | nindent 4 }}
+  containers:
+    - name: check
+      image: {{ include "supplygraph.image" . }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      securityContext: {{- toYaml .Values.securityContext | nindent 8 }}
+      command:
+        - python
+        - -c
+        - |
+          import socket, sys
+          host = "{{ include "supplygraph.fullname" . }}-redis"
+          socket.getaddrinfo(host, {{ .Values.redis.port }})  # the Service exists
+          try:
+              socket.create_connection((host, {{ .Values.redis.port }}), timeout=5).close()
+          except OSError as exc:
+              print("ok: redis refused an unlisted pod:", exc)
+              sys.exit(0)
+          print("FAIL: an unlisted pod reached redis; NetworkPolicy not enforced?")
+          sys.exit(1)
+{{- end }}

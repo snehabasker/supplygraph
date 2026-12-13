@@ -1,6 +1,6 @@
 # 0015. Celery + Redis for on-demand background jobs; Dagster stays the scheduler
 
-**Status:** Accepted (M11)
+**Status:** Accepted (M11); the API enqueue and the in-cluster worker are done in [0022](0022-kubernetes-worker-staged-publish-terraform.md)
 
 ## Context
 Two jobs are slow enough that the caller shouldn't wait on them, and they are triggered by

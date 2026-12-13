@@ -34,7 +34,15 @@ from pydantic import BaseModel, Field
 
 from supplygraph import __version__
 from supplygraph.a2a_server import RPC_PATH, write_denial
-from supplygraph.agent.actions import STATUSES, ActionError, ActionStore
+from supplygraph.agent.actions import (
+    APPROVED,
+    CONFIRM_MATCH,
+    DISMISS_MATCH,
+    STATUSES,
+    Action,
+    ActionError,
+    ActionStore,
+)
 from supplygraph.agent.tools import RELATIONS, GraphTools, ToolError
 from supplygraph.api import views
 from supplygraph.api.metrics import Metrics
@@ -45,6 +53,35 @@ log = logging.getLogger(__name__)
 Connect = Callable[[], duckdb.DuckDBPyConnection]
 WriteMode = Literal["open", "token", "off"]
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+# Called after a decision is recorded; returns what to report about follow-up work, or None.
+OnDecision = Callable[[Action], dict | None]
+
+
+def enqueue_resolve_on_match(submit: Callable[[], str]) -> OnDecision:
+    """After an approved confirm/dismiss-match decision, queue a `resolve` job so the decision
+    applies now instead of at the next nightly run (docs/adr/0022).
+
+    The decision is already in the audit log when this runs. If the queue is unavailable,
+    the decision still stands and applies at the next `resolve` / nightly build; the response
+    says so instead of failing the request.
+    """
+    def hook(action: Action) -> dict | None:
+        if action.status != APPROVED or action.action not in (CONFIRM_MATCH, DISMISS_MATCH):
+            return None
+        try:
+            return {"queued": "resolve", "id": submit()}
+        except Exception as exc:  # broker down, DNS, timeout: never lose the decision over it
+            log.warning("could not queue resolve after decision %s: %s", action.action_id, exc)
+            return {"queued": None, "error": str(exc)[:300],
+                    "applies": "at the next resolve or nightly pipeline run"}
+    return hook
+
+
+def celery_resolve_submit() -> str:
+    from supplygraph import worker
+
+    # Fails within seconds when Redis is down: an analyst is waiting on this response.
+    return worker.submit_fast("resolve")
 
 
 def write_mode(host: str, token: str | None) -> WriteMode:
@@ -77,6 +114,7 @@ def create_app(
     token: str | None = None,
     public_url: str = "http://127.0.0.1:8000",
     a2a: bool = True,
+    on_decision: OnDecision | None = None,
 ) -> FastAPI:
     if writes == "token" and not token:
         raise ValueError("write mode 'token' needs a token")
@@ -225,7 +263,10 @@ def create_app(
         except ActionError as exc:
             code = 404 if str(exc).startswith("no action") else 409
             raise HTTPException(code, str(exc)) from exc
-        return a.as_dict()
+        out = a.as_dict()
+        if on_decision is not None and (job := on_decision(a)) is not None:
+            out["job"] = job
+        return out
 
     @app.post("/api/ask")
     def ask(con: Con, body: Question, _: Writer) -> dict:
@@ -283,4 +324,6 @@ def app_for_settings(settings, static_dir: Path | None = None, writes: WriteMode
         log.warning("warehouse %s not found yet; not ready until the pipeline creates it", path)
     return create_app(lambda: duckdb.connect(str(path), read_only=True), settings.actions_log,
                       static_dir=static_dir, sessions_dir=settings.agent_sessions_dir,
-                      writes=writes, token=token, public_url=public_url)
+                      writes=writes, token=token, public_url=public_url,
+                      on_decision=enqueue_resolve_on_match(celery_resolve_submit)
+                      if settings.enqueue_resolve else None)

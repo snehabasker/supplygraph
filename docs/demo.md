@@ -10,9 +10,9 @@ supplygraph demo-data          # refuses to overwrite an existing warehouse (--f
 supplygraph serve              # http://127.0.0.1:8000
 
 # or with Docker
-docker build -t supplygraph:0.8.0 .
-docker run --rm -v sgdemo:/data supplygraph:0.8.0 demo-data
-docker run --rm -p 127.0.0.1:8000:8000 -v sgdemo:/data supplygraph:0.8.0
+docker build -t supplygraph:0.9.0 .
+docker run --rm -v sgdemo:/data supplygraph:0.9.0 demo-data
+docker run --rm -p 127.0.0.1:8000:8000 -v sgdemo:/data supplygraph:0.9.0
 ```
 
 ## 1. Where is the risk? (Dashboard)
