@@ -1,0 +1,9 @@
+# Companies that supply ?company directly or through one intermediate supplier (two tiers).
+# Supply leads (POSSIBLE_SUPPLIER) count too, as in graph_bench's gold answers.
+PREFIX sg: <https://snehabasker.github.io/supplygraph/ontology#>
+
+SELECT DISTINCT ?lei WHERE {
+    ?supplier (sg:supplies|sg:possiblySupplies)/(sg:supplies|sg:possiblySupplies)? ?company .
+    FILTER (?supplier != ?company)
+    ?supplier sg:lei ?lei .
+}

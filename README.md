@@ -299,6 +299,21 @@ to the requirements and work items that depend on it. This has been tested again
 server only, not a live DOORS Next ([docs/doors-next.md](docs/doors-next.md),
 [ADR 0019](docs/adr/0019-doors-next-requirements-over-oslc.md)).
 
+### RDF: OWL ontology, SHACL shapes, SPARQL
+
+`supplygraph export-rdf` publishes the same warehouse as RDF beside Neo4j:
+- the ontology in OWL 2, aligned to GLEIF's L1/L2 vocabularies and OSLC RM;
+- 290k triples, loaded into an embedded Oxigraph store;
+- SHACL shapes that restate the `check` invariants;
+- the multi-hop benchmark questions as SPARQL property paths.
+
+On the live warehouse the data conforms to every shape, and **SPARQL agrees with the
+warehouse gold answers on 831/831 questions**. Those are the same gold answers the Cypher
+tools are measured against. `supplygraph sparql '<query>'` runs ad-hoc SELECTs. The doc covers
+the trade-offs between property-graph and RDF modelling (link properties become link records,
+as GLEIF does for consolidation): [docs/rdf.md](docs/rdf.md),
+[ADR 0021](docs/adr/0021-rdf-view-of-the-graph.md).
+
 ## Explorer UI
 
 A React + Cytoscape front end over a small read-only API (FastAPI, reusing the agent's graph
@@ -402,6 +417,7 @@ Neo4j service container on every push and PR.
 - [x] **M14 — A2A agent:** SupplyGraph served as an Agent2Agent agent (spec 1.0 + 0.3 compat) from the API: Agent Card, deterministic risk-brief and scenario skills, the LLM `ask` skill under the API's write policy, input-required on ambiguous names
 - [x] **M15 — IBM DOORS Next:** requirements ingested over OSLC RM (discovery chain, paging, Jazz form/Basic auth, configuration context), linked to the companies they name, loaded into Neo4j with ELM work-item traces (tested against a fake Jazz server; live run pending server access)
 - [x] **M16 — GitLab Duo:** Duo MCP config for both MCP servers with name-approved read-only tools, project rules for Duo, and a GitLab CI pipeline mirroring GitHub CI (all checked by tests)
+- [x] **M17 — RDF view:** OWL 2 ontology aligned to GLEIF L1/L2 and OSLC RM, warehouse exported as RDF into Oxigraph, SHACL shapes for the ontology invariants (each tested with a deliberate violation), the graph-bench path questions in SPARQL matching the warehouse gold 831/831
 - [x] **M18 — Kubernetes, for real:** the Celery worker, Redis and Neo4j in the Helm chart; approving a match decision queues `resolve`, which works on a copy of the warehouse and swaps it in atomically (the API keeps serving); Pod Security "restricted", default-deny NetworkPolicies; Terraform creates a kind cluster and the release; CI deploys and tests failover (worker pod killed mid-job → requeued, Redis restart → job survives)
 
 ## Data & licensing

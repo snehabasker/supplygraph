@@ -1,0 +1,11 @@
+# Companies a disruption at ?company reaches within three hops: supplier -> customer and
+# subsidiary -> parent (the risk engine's propagation rules; see docs/risk.md).
+PREFIX sg: <https://snehabasker.github.io/supplygraph/ontology#>
+
+SELECT DISTINCT ?lei WHERE {
+    ?company (sg:supplies|sg:possiblySupplies|sg:ownedBy)
+            /(sg:supplies|sg:possiblySupplies|sg:ownedBy)?
+            /(sg:supplies|sg:possiblySupplies|sg:ownedBy)? ?reached .
+    FILTER (?reached != ?company)
+    ?reached sg:lei ?lei .
+}

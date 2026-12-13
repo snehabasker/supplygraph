@@ -2,6 +2,8 @@
 
 The ontology is the contract between data pipelines, the graph, the agent and the UI.
 Every source is mapped *into* these types; nothing downstream reads raw source fields.
+Its OWL rendering is `src/supplygraph/rdf/ontology.ttl` and the invariants below are also SHACL
+shapes (`rdf/shapes.ttl`, see [rdf.md](rdf.md)); a change here must be made there too.
 
 ## Object types
 

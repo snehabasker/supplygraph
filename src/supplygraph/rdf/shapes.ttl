@@ -1,0 +1,187 @@
+# SHACL shapes: the invariants of docs/ontology.md, checked on the RDF export.
+#
+# They restate what `supplygraph check` enforces on the warehouse, so a violation here means
+# the export (or the warehouse) broke the contract. One invariant does not translate: the
+# ISO 7064 MOD 97-10 LEI check digits need arbitrary-precision arithmetic on base-36 digits,
+# which SPARQL lacks, so the shape checks the LEI's format and `check` keeps the checksum.
+
+@prefix sh:       <http://www.w3.org/ns/shacl#> .
+@prefix sg:       <https://snehabasker.github.io/supplygraph/ontology#> .
+@prefix sgsh:     <https://snehabasker.github.io/supplygraph/shapes#> .
+@prefix rdf:      <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix xsd:      <http://www.w3.org/2001/XMLSchema#> .
+@prefix gleif-L2: <https://www.gleif.org/ontology/L2/> .
+
+sgsh: sh:declare [
+    sh:prefix "sg" ;
+    sh:namespace "https://snehabasker.github.io/supplygraph/ontology#"^^xsd:anyURI ;
+] .
+
+# --- Company --------------------------------------------------------------------------------
+
+sgsh:CompanyShape a sh:NodeShape ;
+    sh:targetClass sg:Company ;
+    sh:nodeKind sh:IRI ;
+    sh:property [
+        sh:path sg:lei ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ;
+        sh:pattern "^[A-Z0-9]{18}[0-9]{2}$" ;
+        sh:message "Company.lei: exactly one ISO 17442 LEI (20 chars, 2 check digits)" ;
+    ] ;
+    sh:property [
+        sh:path sg:legalName ; sh:minCount 1 ; sh:maxCount 1 ; sh:minLength 1 ;
+        sh:message "Company.legal_name: exactly one, non-empty" ;
+    ] ;
+    sh:property [
+        sh:path sg:watchlist ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:boolean ;
+    ] ;
+    sh:property [
+        sh:path sg:riskScore ; sh:maxCount 1 ; sh:datatype xsd:double ;
+        sh:minInclusive 0.0 ; sh:maxInclusive 1.0 ;
+        sh:message "Company.risk_score must lie in [0, 1]" ;
+    ] ;
+    sh:property [ sh:path sg:ownedBy ; sh:class sg:Company ] ;
+    sh:property [ sh:path sg:directlyOwnedBy ; sh:class sg:Company ] ;
+    sh:property [ sh:path sg:ultimatelyOwnedBy ; sh:class sg:Company ] ;
+    sh:property [ sh:path sg:supplies ; sh:class sg:Company ] ;
+    sh:property [ sh:path sg:possiblySupplies ; sh:class sg:Company ] ;
+    sh:property [ sh:path sg:sanctionedAs ; sh:class sg:SanctionedEntity ] ;
+    sh:property [ sh:path sg:possibleSanctionsMatch ; sh:class sg:SanctionedEntity ] ;
+    sh:property [ sh:path sg:mentionedIn ; sh:class sg:NewsEvent ] ;
+    sh:property [ sh:path sg:referencedIn ; sh:class sg:Requirement ] .
+
+sgsh:RiskExplainedShape a sh:NodeShape ;
+    sh:targetClass sg:Company ;
+    sh:or (
+        [ sh:path sg:riskScore ; sh:maxCount 0 ]
+        [ sh:path sg:riskScore ; sh:maxInclusive 0.0 ]
+        [ sh:path sg:riskDrivers ; sh:minCount 1 ; sh:minLength 3 ]
+    ) ;
+    sh:message "Every non-zero risk score is explained by drivers" .
+
+# Only watchlist companies are matched against news and requirements.
+sgsh:MentionedCompanyShape a sh:NodeShape ;
+    sh:targetSubjectsOf sg:mentionedIn , sg:referencedIn ;
+    sh:property [
+        sh:path sg:watchlist ; sh:hasValue true ;
+        sh:message "MENTIONED_IN / REFERENCED_IN only point from watchlist companies" ;
+    ] .
+
+# --- other object types ---------------------------------------------------------------------
+
+sgsh:SanctionedEntityShape a sh:NodeShape ;
+    sh:targetClass sg:SanctionedEntity ;
+    sh:nodeKind sh:IRI ;
+    sh:property [ sh:path sg:sanctionId ; sh:minCount 1 ; sh:maxCount 1 ] ;
+    sh:property [ sh:path sg:name ; sh:minCount 1 ] .
+
+sgsh:NewsEventShape a sh:NodeShape ;
+    sh:targetClass sg:NewsEvent ;
+    sh:property [ sh:path sg:eventId ; sh:minCount 1 ; sh:maxCount 1 ] ;
+    sh:property [ sh:path sg:publishedAt ; sh:maxCount 1 ; sh:datatype xsd:dateTime ] ;
+    sh:property [
+        sh:path sg:eventType ; sh:minCount 1 ;
+        sh:in ( "NATURAL_DISASTER" "LABOR_STRIKE" "SHORTAGE" "SANCTIONS" "CYBER_ATTACK"
+                "FIRE" "INDUSTRIAL_ACCIDENT" "POWER_OUTAGE" "BLOCKADE" "BANKRUPTCY" ) ;
+        sh:message "Every NewsEvent has at least one known event type" ;
+    ] .
+
+sgsh:RequirementShape a sh:NodeShape ;
+    sh:targetClass sg:Requirement ;
+    sh:nodeKind sh:IRI ;
+    sh:property [ sh:path sg:identifier ; sh:maxCount 1 ] ;
+    sh:property [ sh:path sg:trackedBy ; sh:nodeKind sh:IRI ] .
+
+# --- link records ---------------------------------------------------------------------------
+
+sgsh:LinkRecordShape a sh:NodeShape ;
+    sh:targetClass sg:SupplyAssertion , sg:SupplyLead , sg:SanctionsMatch ,
+                   sg:SanctionsCandidate , sg:NewsMention , sg:RequirementReference ;
+    sh:property [ sh:path sg:linkSource ; sh:minCount 1 ; sh:maxCount 1 ; sh:class sg:Company ;
+                  sh:disjoint sg:linkTarget ;
+                  sh:message "No self-loops: a link's two ends differ" ] ;
+    sh:property [ sh:path sg:linkTarget ; sh:minCount 1 ; sh:maxCount 1 ] .
+
+# The link type follows the extraction method (ADR 0003): LLM -> SUPPLIES, RULES -> lead.
+sgsh:SupplyAssertionShape a sh:NodeShape ;
+    sh:targetClass sg:SupplyAssertion ;
+    sh:property [
+        sh:path sg:extractionMethod ; sh:minCount 1 ; sh:maxCount 1 ; sh:hasValue "LLM" ;
+        sh:message "SUPPLIES links come from the LLM extractor only" ;
+    ] ;
+    sh:property [ sh:path sg:linkTarget ; sh:class sg:Company ] ;
+    sh:property [ sh:path sg:evidence ; sh:minCount 1 ; sh:minLength 1 ;
+                  sh:message "Supplier links carry a non-empty evidence sentence" ] ;
+    sh:property [ sh:path sg:accession ; sh:minCount 1 ] .
+
+sgsh:SupplyLeadShape a sh:NodeShape ;
+    sh:targetClass sg:SupplyLead ;
+    sh:property [
+        sh:path sg:extractionMethod ; sh:minCount 1 ; sh:maxCount 1 ; sh:hasValue "RULES" ;
+        sh:message "POSSIBLE_SUPPLIER links come from the rule extractor only" ;
+    ] ;
+    sh:property [ sh:path sg:linkTarget ; sh:class sg:Company ] ;
+    sh:property [ sh:path sg:evidence ; sh:minCount 1 ; sh:minLength 1 ;
+                  sh:message "Supplier links carry a non-empty evidence sentence" ] ;
+    sh:property [ sh:path sg:accession ; sh:minCount 1 ] .
+
+sgsh:SanctionsMatchShape a sh:NodeShape ;
+    sh:targetClass sg:SanctionsMatch ;
+    sh:property [ sh:path sg:linkTarget ; sh:class sg:SanctionedEntity ] ;
+    sh:property [
+        sh:path sg:matchMethod ; sh:minCount 1 ; sh:maxCount 1 ;
+        sh:in ( "LEI_IDENTIFIER" "REGISTRATION_NUMBER" "FUZZY_NAME" "LLM_ADJUDICATED"
+                "ANALYST_CONFIRMED" ) ;
+    ] ;
+    sh:property [ sh:path sg:confidence ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:datatype xsd:double ] ;
+    sh:property [ sh:path sg:matchEvidence ; sh:minCount 1 ;
+                  sh:message "Every SANCTIONED_AS carries evidence" ] ;
+    sh:or (
+        [ sh:property [ sh:path sg:matchMethod ;
+                        sh:in ( "LEI_IDENTIFIER" "REGISTRATION_NUMBER" "ANALYST_CONFIRMED" ) ] ;
+          sh:property [ sh:path sg:confidence ; sh:minInclusive 1.0 ; sh:maxInclusive 1.0 ] ]
+        [ sh:property [ sh:path sg:matchMethod ; sh:in ( "FUZZY_NAME" "LLM_ADJUDICATED" ) ] ;
+          sh:property [ sh:path sg:confidence ; sh:minExclusive 0.0 ; sh:maxExclusive 1.0 ] ]
+    ) ;
+    sh:message "Identifier and analyst-confirmed matches have confidence 1.0; name-based matches 0 < confidence < 1" .
+
+sgsh:SanctionsCandidateShape a sh:NodeShape ;
+    sh:targetClass sg:SanctionsCandidate ;
+    sh:property [ sh:path sg:linkTarget ; sh:class sg:SanctionedEntity ] ;
+    sh:property [ sh:path sg:score ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:double ] .
+
+# Ownership records use GLEIF's L2 terms.
+sgsh:ConsolidationShape a sh:NodeShape ;
+    sh:targetClass gleif-L2:DirectConsolidation , gleif-L2:UltimateConsolidation ;
+    sh:property [ sh:path gleif-L2:hasChild ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:class sg:Company ; sh:disjoint gleif-L2:hasParent ;
+                  sh:message "No OWNED_BY self-loops" ] ;
+    sh:property [ sh:path gleif-L2:hasParent ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:class sg:Company ] .
+
+# Every link record has its plain traversal triple (and so the two views never drift apart).
+# One SPARQL target (SHACL-AF) finds the orphans in a single query; every node it selects
+# fails the shape. Per-node SPARQL constraints say the same thing but pySHACL re-parses them
+# for each focus node, which made validation ~100x slower.
+sgsh:OrphanLinkRecordShape a sh:NodeShape ;
+    sh:target [
+        a sh:SPARQLTarget ;
+        sh:prefixes sgsh: ;
+        sh:select """
+            SELECT ?this WHERE {
+                ?this a ?cls ; sg:linkSource ?a ; sg:linkTarget ?b .
+                OPTIONAL {
+                    VALUES (?cls ?p) {
+                        (sg:SupplyAssertion sg:supplies) (sg:SupplyLead sg:possiblySupplies)
+                        (sg:SanctionsMatch sg:sanctionedAs)
+                        (sg:SanctionsCandidate sg:possibleSanctionsMatch)
+                        (sg:NewsMention sg:mentionedIn) (sg:RequirementReference sg:referencedIn)
+                    }
+                }
+                FILTER (!BOUND(?p) || NOT EXISTS { ?a ?p ?b })
+            }""" ;
+    ] ;
+    sh:property [
+        sh:path sg:linkSource ; sh:maxCount 0 ;
+        sh:message "A link record has no matching traversal triple (or an unknown link class)" ;
+    ] .

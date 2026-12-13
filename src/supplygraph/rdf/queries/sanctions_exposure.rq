@@ -1,0 +1,11 @@
+# Sanctions records (findings and review candidates) within two hops of ?company: ownership in
+# either direction, and supply from supplier to customer (so a sanctioned supplier exposes its
+# customers, not the reverse). Zero hops included: the company's own matches.
+PREFIX sg: <https://snehabasker.github.io/supplygraph/ontology#>
+
+SELECT DISTINCT ?id WHERE {
+    ?company (^sg:supplies|^sg:possiblySupplies|sg:ownedBy|^sg:ownedBy)?
+            /(^sg:supplies|^sg:possiblySupplies|sg:ownedBy|^sg:ownedBy)? ?exposed .
+    ?exposed sg:sanctionedAs|sg:possibleSanctionsMatch ?record .
+    ?record sg:sanctionId ?id .
+}
