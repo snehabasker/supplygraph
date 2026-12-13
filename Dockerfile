@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# SupplyGraph: one image for the API/UI server and the pipeline job.
+# SupplyGraph: one image for the API/UI server, the Celery worker and the pipeline job.
 
 FROM node:22.11.0-slim AS web
 WORKDIR /web
@@ -20,7 +20,7 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
 # No Dagster in the image: in Kubernetes the CronJob schedules the pipeline (docs/adr/0011).
-RUN pip install ".[llm,ui]"
+RUN pip install ".[llm,ui,worker]"
 COPY seeds ./seeds
 COPY eval/agent ./eval/agent
 COPY --from=web /web/dist ./web/dist

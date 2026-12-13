@@ -176,3 +176,69 @@ def test_job_round_trip_through_redis(calls: list) -> None:
         assert res.get(timeout=30) == {"matches": 3, "review": 1}
         assert worker.status(res.id)["state"] == "SUCCESS"
     assert calls == [("resolve", False)]
+
+
+def test_a_newer_publish_or_busy_lock_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Staged publish (docs/adr/0022): the warehouse was swapped in while the job ran, or the
+    publish lock was held too long. Both are transient: the job re-runs on the new data."""
+    from supplygraph.publish import PublishBusy, StalePublish
+
+    errors = [StalePublish("replaced"), PublishBusy("held")]
+
+    def flaky(settings, use_llm=False):
+        if errors:
+            raise errors.pop(0)
+        return {"matches": 1}
+
+    monkeypatch.setattr(pipeline, "resolve_entities", flaky)
+    result = worker.resolve_entities.apply()
+    assert result.successful() and result.get() == {"matches": 1} and errors == []
+
+
+def test_shutdown_requeues_before_kubernetes_kills_the_pod() -> None:
+    """A deleted pod's job must go back on the queue at once (soft shutdown), not after the
+    visibility timeout, and the visibility timeout must outlast the longest job."""
+    conf = worker.app.conf
+    assert conf.worker_soft_shutdown_timeout == worker.SOFT_SHUTDOWN_SECONDS
+    assert conf.broker_transport_options["visibility_timeout"] > conf.task_time_limit
+
+
+def test_the_api_client_gives_up_quickly_but_workers_keep_retrying() -> None:
+    """Regression: with Redis down, queueing from the API took 67 s, because the Redis result
+    backend retries 20 times by default. The analyst's request must not hang on it."""
+    fast = worker.make_app(fail_fast=True).conf
+    assert fast.result_backend_transport_options["retry_policy"]["max_retries"] <= 1
+    assert fast.task_publish_retry_policy["max_retries"] <= 1
+    assert fast.redis_socket_connect_timeout <= 2
+    # Same routing and serialisation as the worker's app.
+    assert fast.task_routes == worker.app.conf.task_routes
+    assert fast.accept_content == ["json"]
+    # The worker itself keeps Celery's patient defaults: a blip must not fail a stored result.
+    assert "retry_policy" not in worker.app.conf.result_backend_transport_options
+
+
+def test_fast_submit_rejects_unknown_jobs_before_connecting() -> None:
+    with pytest.raises(ValueError, match="unknown job"):
+        worker.submit_fast("nope")
+
+
+def test_fast_client_is_rebuilt_after_redis_was_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Celery's result consumer asks for an app restart once it gives up on Redis; without a
+    fresh client, the API would never queue a job again until its pod restarted."""
+    class Down:
+        def send_task(self, *a, **kw):
+            raise RuntimeError("Retry limit exceeded ... must be restarted")
+
+    class Up:
+        def send_task(self, name, kwargs):
+            class R:
+                id = "job-7"
+            return R()
+
+    clients = iter([Down(), Up()])
+    worker._fast_client.cache_clear()
+    monkeypatch.setattr(worker, "make_app", lambda *a, **kw: next(clients))
+    with pytest.raises(RuntimeError):
+        worker.submit_fast("resolve")
+    assert worker.submit_fast("resolve") == "job-7"  # Redis is back: a new client works
+    worker._fast_client.cache_clear()

@@ -60,8 +60,56 @@ config:
   llmModel: claude-opus-5-5
   opensanctionsUrl: ""         # empty: the package default
 neo4j:
-  uri: ""                      # e.g. bolt://neo4j:7687 ; the graph DB is not part of this chart
+  uri: ""                      # an existing instance, e.g. bolt://neo4j:7687 (ignored if bundled)
   user: neo4j
+  # Run Neo4j in the release as a StatefulSet (docs/adr/0022). Off by default: it needs ~1 GiB.
+  bundled:
+    enabled: false
+    image: neo4j:5.26.2-community
+    auth:
+      password: ""             # required when bundled, unless existingSecret is set
+      existingSecret: ""       # a Secret with keys `password` and `NEO4J_AUTH` (neo4j/<password>)
+    heapSize: 512m
+    pageCacheSize: 256m
+    persistence:
+      size: 2Gi
+      storageClass: ""
+    resources:
+      requests: {cpu: 250m, memory: 1Gi}
+      limits: {memory: 1536Mi}
+
+# Celery worker for on-demand jobs (docs/adr/0015, 0022). After an analyst approves a match
+# decision, the API queues `resolve`; the worker re-resolves on a copy of the warehouse and
+# swaps it in atomically, so the API keeps serving while it runs.
+worker:
+  enabled: true
+  # Seconds Kubernetes waits after SIGTERM. Must exceed the worker's 20 s soft shutdown, after
+  # which an unfinished job is put back on the queue for the replacement pod.
+  terminationGracePeriodSeconds: 60
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 1536Mi}
+
+# Redis as the Celery broker and result backend. Bundled as a single-replica StatefulSet with
+# append-only persistence, so queued jobs survive a restart. Or set enabled: false and
+# externalUrl (e.g. a managed Redis); with neither, the worker is not deployed.
+redis:
+  enabled: true
+  image: redis:7.4.2-alpine
+  port: 6379
+  externalUrl: ""
+  persistence:
+    size: 1Gi
+    storageClass: ""
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+# Ingress allow-lists between the release's pods (needs a CNI that enforces NetworkPolicy;
+# kind's default kindnet does). Egress is not restricted: the pipeline downloads public
+# sources and the API calls the Claude API (an FQDN allow-list needs e.g. Cilium).
+networkPolicy:
+  enabled: true
 
 # Secret environment variables (NEO4J_PASSWORD, SEC_USER_AGENT, ANTHROPIC_API_KEY).
 # Prefer an existing Secret; inline values end up in the Helm release.
@@ -85,6 +133,7 @@ podSecurityContext:
   runAsGroup: 10001
   fsGroup: 10001
   seccompProfile: {type: RuntimeDefault}
+# Pod Security Standards "restricted": every pod in the release, Redis and Neo4j included.
 securityContext:
   allowPrivilegeEscalation: false
   readOnlyRootFilesystem: true

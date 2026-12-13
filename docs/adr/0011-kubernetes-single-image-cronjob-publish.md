@@ -1,6 +1,6 @@
 # 0011. Kubernetes: one image, CronJob builds and atomically publishes the warehouse
 
-**Status:** Accepted (M8)
+**Status:** Accepted (M8); Neo4j and the worker joined the chart in [0022](0022-kubernetes-worker-staged-publish-terraform.md)
 
 ## Context
 Two things run in production: a long-lived API/UI server, and a nightly pipeline that

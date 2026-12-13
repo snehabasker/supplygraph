@@ -11,9 +11,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from supplygraph import pipeline, quality, warehouse
-from supplygraph.agent.actions import REQUEST_REVIEW, ActionStore
+from supplygraph.agent.actions import DISMISS_MATCH, REQUEST_REVIEW, ActionStore
 from supplygraph.agent.evaluate import load_fixture
-from supplygraph.api.app import app_for_settings, create_app, write_mode
+from supplygraph.api.app import (
+    app_for_settings,
+    create_app,
+    enqueue_resolve_on_match,
+    write_mode,
+)
 from supplygraph.config import Settings, load_settings
 from supplygraph.logs import JsonFormatter
 
@@ -197,3 +202,78 @@ def test_demo_data_builds_a_valid_warehouse_and_never_overwrites_silently(tmp_pa
     with warehouse.connect(settings.warehouse_path) as con:
         assert con.execute("SELECT count(*) FROM companies").fetchone()[0] == 278
     assert not list(settings.data_dir.glob("*.demo-tmp"))
+
+
+# --- background jobs after a decision (M18, docs/adr/0022) ---------------------------------
+
+ASML_HK = "54930067Q5KFMVMCUS63"
+ASML_HK_SANCTION = "NK-Y2FwAXzabJzeQc2EPzZ9iV"
+
+
+def match_proposal(graph, store, action=DISMISS_MATCH) -> str:
+    a, _ = store.propose(graph[0], action=action, lei=ASML_HK, sanction_id=ASML_HK_SANCTION,
+                         reason="alias-only match", evidence=[f"lei:{ASML_HK}"],
+                         proposed_by="agent:test")
+    return a.action_id
+
+
+def decide(client: TestClient, action_id: str, approve: bool = True):
+    return client.post(f"/api/actions/{action_id}/decision",
+                       json={"approve": approve, "by": "ana"})
+
+
+def test_approved_match_decision_queues_resolve(graph, store) -> None:
+    submitted: list[str] = []
+    hook = enqueue_resolve_on_match(lambda: submitted.append("resolve") or "job-1")
+    c = make_client(graph, store, on_decision=hook)
+    r = decide(c, match_proposal(graph, store))
+    assert r.status_code == 200 and r.json()["status"] == "approved"
+    assert r.json()["job"] == {"queued": "resolve", "id": "job-1"}
+    assert submitted == ["resolve"]
+
+
+@pytest.mark.parametrize("approve", [True, False])
+def test_other_decisions_queue_nothing(graph, store, approve) -> None:
+    calls: list[int] = []
+    hook = enqueue_resolve_on_match(lambda: calls.append(1) or "job")
+    c = make_client(graph, store, on_decision=hook)
+    # A rejected match decision changes nothing; a review request is not a match decision.
+    action_id = match_proposal(graph, store) if not approve else proposal(graph, store)
+    r = decide(c, action_id, approve=approve)
+    assert r.status_code == 200 and "job" not in r.json()
+    assert calls == []
+
+
+def test_decision_stands_when_the_queue_is_down(graph, store, caplog) -> None:
+    """The audit log is the source of truth: a broker outage must not fail (or undo) the
+    analyst's decision; it applies at the next resolve / nightly run instead."""
+    def broker_down() -> str:
+        raise ConnectionError("Error 111 connecting to redis:6379. Connection refused.")
+
+    c = make_client(graph, store, on_decision=enqueue_resolve_on_match(broker_down))
+    action_id = match_proposal(graph, store)
+    with caplog.at_level(logging.WARNING):
+        r = decide(c, action_id)
+    assert r.status_code == 200 and store.get(action_id).status == "approved"
+    job = r.json()["job"]
+    assert job["queued"] is None and "Connection refused" in job["error"]
+    assert "next resolve" in job["applies"]
+    assert "could not queue resolve" in caplog.text
+
+
+def test_settings_switch_the_hook_on(monkeypatch, tmp_path) -> None:
+    from supplygraph import worker
+
+    seen: list[str] = []
+    monkeypatch.setattr(worker, "submit_fast", lambda job, **kw: seen.append(job) or "job-42")
+    settings = Settings(data_dir=tmp_path, neo4j_uri="", neo4j_user="", neo4j_password="",
+                        opensanctions_url="", enqueue_resolve=True)
+    pipeline.demo_data(settings, EVAL_DIR)
+    store = ActionStore(settings.actions_log)
+    with duckdb.connect(str(settings.warehouse_path), read_only=True) as con:
+        a, _ = store.propose(con, action=DISMISS_MATCH, lei=ASML_HK,
+                             sanction_id=ASML_HK_SANCTION, reason="r",
+                             evidence=[f"lei:{ASML_HK}"], proposed_by="agent:test")
+    c = TestClient(app_for_settings(settings))
+    assert decide(c, a.action_id).json()["job"]["id"] == "job-42"
+    assert seen == ["resolve"]

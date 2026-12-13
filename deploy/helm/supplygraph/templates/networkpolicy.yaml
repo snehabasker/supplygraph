@@ -1,0 +1,75 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- /* Default: no pod of the release accepts connections. The policies below open exactly
+       the paths the app uses (policies are additive). */}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "supplygraph.fullname" . }}-default-deny
+  labels: {{- include "supplygraph.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "supplygraph.selector" . | nindent 6 }}
+  policyTypes: [Ingress]
+---
+# The API serves HTTP to whoever reaches its Service (ingress controller, port-forward, tests).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "supplygraph.fullname" . }}-api
+  labels: {{- include "supplygraph.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "supplygraph.selector" . | nindent 6 }}
+      app.kubernetes.io/component: api
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: http
+{{- if and .Values.redis.enabled (include "supplygraph.workerOn" .) }}
+---
+# Redis: only the API (queues jobs) and the worker (runs them).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "supplygraph.fullname" . }}-redis
+  labels: {{- include "supplygraph.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "supplygraph.selector" . | nindent 6 }}
+      app.kubernetes.io/component: redis
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - {key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}]}
+              - {key: app.kubernetes.io/component, operator: In, values: [api, worker]}
+      ports:
+        - port: redis
+{{- end }}
+{{- if .Values.neo4j.bundled.enabled }}
+---
+# Neo4j: the API and worker (agent graph tools) and the pipeline (load-graph). Bolt only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "supplygraph.fullname" . }}-neo4j
+  labels: {{- include "supplygraph.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "supplygraph.selector" . | nindent 6 }}
+      app.kubernetes.io/component: neo4j
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - {key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}]}
+              - {key: app.kubernetes.io/component, operator: In, values: [api, worker, pipeline]}
+      ports:
+        - port: bolt
+{{- end }}
+{{- end }}

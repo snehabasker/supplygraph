@@ -124,12 +124,21 @@ def resolve_entities(settings: Settings, use_llm: bool = False) -> dict[str, int
         from supplygraph.er.adjudicate import ClaudeAdjudicator
 
         adjudicator = ClaudeAdjudicator()
-    with warehouse.connect(settings.warehouse_path) as con:
-        # Fold the action log first: a decision approved since the last build applies now.
-        from supplygraph.agent.actions import build_actions_table
+    from supplygraph.agent.actions import build_actions_table
 
-        build_actions_table(con, settings.actions_log)
-        return resolve(con, adjudicator)
+    def run(path: Path) -> dict[str, int]:
+        with warehouse.connect(path) as con:
+            # Fold the action log first: a decision approved since the last build applies now.
+            build_actions_table(con, settings.actions_log)
+            return resolve(con, adjudicator)
+
+    if not settings.staged_publish:
+        return run(settings.warehouse_path)
+    from supplygraph.publish import staged
+
+    # The API is reading this warehouse: change a copy, then swap it in (docs/adr/0022).
+    with staged(settings.warehouse_path) as stage:
+        return run(stage)
 
 
 def build_eval_set(settings: Settings, eval_dir: Path) -> dict[str, int]:
@@ -463,7 +472,9 @@ def load_graph(settings: Settings, batch_size: int = 1000) -> dict[str, int]:
     )
     try:
         driver.verify_connectivity()
-        with warehouse.connect(settings.warehouse_path) as con:
+        # Read-only: a served warehouse (Kubernetes) stays readable by the API while the graph
+        # loads; a read-write connection would hold DuckDB's lock for the whole load.
+        with _read_only(settings) as con:
             return graph.load_graph(con, driver, batch_size=batch_size)
     finally:
         driver.close()

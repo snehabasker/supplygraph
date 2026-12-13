@@ -1,0 +1,120 @@
+{{- if .Values.neo4j.bundled.enabled }}
+{{- if not .Values.neo4j.bundled.auth.existingSecret }}
+{{- $pw := required "neo4j.bundled.auth.password (or existingSecret) is required when neo4j.bundled.enabled" .Values.neo4j.bundled.auth.password }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "supplygraph.neo4jSecret" . }}
+  labels: {{- include "supplygraph.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  password: {{ $pw | quote }}
+  NEO4J_AUTH: {{ printf "%s/%s" .Values.neo4j.user $pw | quote }}
+---
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "supplygraph.fullname" . }}-neo4j
+  labels:
+    {{- include "supplygraph.labels" . | nindent 4 }}
+    app.kubernetes.io/component: neo4j
+spec:
+  selector:
+    {{- include "supplygraph.selector" . | nindent 4 }}
+    app.kubernetes.io/component: neo4j
+  ports:
+    - name: bolt
+      port: 7687
+      targetPort: bolt
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "supplygraph.fullname" . }}-neo4j
+  labels:
+    {{- include "supplygraph.labels" . | nindent 4 }}
+    app.kubernetes.io/component: neo4j
+spec:
+  replicas: 1
+  serviceName: {{ include "supplygraph.fullname" . }}-neo4j
+  selector:
+    matchLabels:
+      {{- include "supplygraph.selector" . | nindent 6 }}
+      app.kubernetes.io/component: neo4j
+  template:
+    metadata:
+      labels:
+        {{- include "supplygraph.selector" . | nindent 8 }}
+        app.kubernetes.io/component: neo4j
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 7474         # the image's neo4j user
+        runAsGroup: 7474
+        fsGroup: 7474
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: neo4j
+          image: {{ .Values.neo4j.bundled.image }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            # Not read-only: the image's entrypoint writes neo4j.conf from NEO4J_* variables.
+            readOnlyRootFilesystem: false
+          env:
+            - name: NEO4J_AUTH
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "supplygraph.neo4jSecret" . }}
+                  key: NEO4J_AUTH
+            - name: NEO4J_server_memory_heap_initial__size
+              value: {{ .Values.neo4j.bundled.heapSize | quote }}
+            - name: NEO4J_server_memory_heap_max__size
+              value: {{ .Values.neo4j.bundled.heapSize | quote }}
+            - name: NEO4J_server_memory_pagecache_size
+              value: {{ .Values.neo4j.bundled.pageCacheSize | quote }}
+            - name: NEO4J_server_default__listen__address
+              value: "0.0.0.0"
+          ports:
+            - name: bolt
+              containerPort: 7687
+            - name: http
+              containerPort: 7474
+          startupProbe:
+            tcpSocket:
+              port: bolt
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket:
+              port: bolt
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 5
+          resources: {{- toYaml .Values.neo4j.bundled.resources | nindent 12 }}
+          volumeMounts:
+            - name: neo4j-data
+              mountPath: /data
+            - name: logs
+              mountPath: /logs
+      volumes:
+        - name: logs
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: neo4j-data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.neo4j.bundled.persistence.storageClass }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.neo4j.bundled.persistence.size }}
+{{- end }}

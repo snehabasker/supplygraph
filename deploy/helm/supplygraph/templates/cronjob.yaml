@@ -28,15 +28,7 @@ spec:
           imagePullSecrets: {{- toYaml . | nindent 12 }}
           {{- end }}
           securityContext: {{- toYaml .Values.podSecurityContext | nindent 12 }}
-          # Same node as the API pod: the data volume is ReadWriteOnce.
-          affinity:
-            podAffinity:
-              requiredDuringSchedulingIgnoredDuringExecution:
-                - labelSelector:
-                    matchLabels:
-                      {{- include "supplygraph.selector" . | nindent 22 }}
-                      app.kubernetes.io/component: api
-                  topologyKey: kubernetes.io/hostname
+          affinity: {{- include "supplygraph.apiAffinity" . | nindent 12 }}
           containers:
             - name: pipeline
               image: {{ include "supplygraph.image" . }}
