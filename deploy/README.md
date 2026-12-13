@@ -42,7 +42,8 @@ terraform -chdir=deploy/terraform destroy
 
 The module writes its own `deploy/terraform/kubeconfig` and authenticates with the
 credentials of the cluster it created, so it never acts on another cluster. Needs Docker,
-the `kind` CLI (for `kind load docker-image`), Terraform >= 1.6. After a chart or image change,
+the `kind` CLI >= 0.33 (for `kind load docker-image`; 0.31 cannot load into the default node
+image), Terraform >= 1.6. After a chart or image change,
 `terraform apply` upgrades the release (it passes a checksum of the chart and the image id).
 
 On Windows (Git Bash), pass the kubeconfig as a Windows path:

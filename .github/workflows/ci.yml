@@ -134,6 +134,9 @@ jobs:
       - uses: helm/kind-action@v1
         with:
           install_only: true  # the kind CLI, for `kind load docker-image`
+          # kind 0.31 cannot load images into the default node image (containerd config v4); 0.33 is tested.
+          version: v0.33.0
+          kubectl_version: v1.37.0
       - name: Terraform - format and validate
         working-directory: deploy/terraform
         run: |
