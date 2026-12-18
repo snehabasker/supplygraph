@@ -32,6 +32,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from supplygraph import llm
 from supplygraph.agent.tools import GraphTools, ToolError
 
 log = logging.getLogger(__name__)
@@ -122,13 +123,14 @@ class ClaudeJudge:
             or os.getenv("SUPPLYGRAPH_LLM_MODEL", DEFAULT_MODEL)
         self.effort = effort
         self._anthropic = anthropic
-        self._client = client or anthropic.Anthropic()
+        self.provider = llm.provider()
+        self._client = client or llm.make_client(self.provider)
 
     def judge(self, question: str, answer: str, evidence: list[dict]) -> Judgement | None:
         a = self._anthropic
         try:
             response = self._client.beta.messages.parse(
-                model=self.model,
+                model=llm.model_id(self.model, self.provider),
                 max_tokens=4096,
                 system=SYSTEM_PROMPT,
                 messages=[{"role": "user", "content": build_prompt(question, answer, evidence)}],

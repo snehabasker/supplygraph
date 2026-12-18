@@ -20,7 +20,8 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
 # No Dagster in the image: in Kubernetes the CronJob schedules the pipeline (docs/adr/0011).
-RUN pip install ".[llm,ui,worker]"
+# aws: Bedrock as the Claude provider and the SageMaker review gate (docs/aws.md).
+RUN pip install ".[llm,ui,worker,aws]"
 COPY seeds ./seeds
 COPY eval/agent ./eval/agent
 COPY --from=web /web/dist ./web/dist

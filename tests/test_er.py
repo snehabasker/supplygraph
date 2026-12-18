@@ -346,3 +346,79 @@ def test_compact_record_preserves_parsed_fields() -> None:
     record = make_record(REGCO, "Some Plant", "RU", other_names=["Alt"], registered_as="123456")
     record["attributes"]["entity"]["unusedField"] = {"big": "x" * 1000}
     assert parse_record(compact_record(record)) == parse_record(record)
+
+
+# --- learned review gate (er/learned.py, er/review_gate.py) --------------------------------
+
+class FakeGate:
+    """Scores by company name; `fail` raises like an unreachable endpoint."""
+
+    def __init__(self, probs: dict[str, float], threshold: float = 0.5,
+                 fail: bool = False) -> None:
+        self.probs, self.threshold, self.fail = probs, threshold, fail
+        self.seen: list[str] = []
+
+    def score(self, rows):
+        from supplygraph.er.review_gate import GateError
+
+        if self.fail:
+            raise GateError("endpoint down")
+        self.seen += [r["left_name"] for r in rows]
+        return [self.probs[r["left_name"]] for r in rows], self.threshold
+
+
+def test_review_gate_drops_unlikely_candidates_and_skips_their_llm_call(er_con) -> None:
+    fake = FakeAdjudicator({BORDER: Decision(True, 0.9, "Same house.", "fake-model")})
+    gate = FakeGate({'ООО "Атлант"': 0.1, "Kama Trading House": 0.8,
+                     "ПАО энергетики и электрификации Мосэнерго": 0.9})
+    counts = resolve(er_con, fake, thresholds=Thresholds(auto_match=0.99, review=0.70),
+                     review_gate=gate)
+    assert decisions(er_con)[ATLANT] == "no_match" and ATLANT not in fake.calls
+    (method, confidence, reasoning) = er_con.execute(
+        "SELECT method, confidence, reasoning FROM er_candidates WHERE lei = ?",
+        [ATLANT]).fetchone()
+    assert method == "REVIEW_GATE" and confidence == 0.1 and "0.100 < 0.50" in reasoning
+    assert matches(er_con)[BORDER] == ("S-KAMA", "LLM_ADJUDICATED")  # above: still adjudicated
+    assert counts["review_gated"] == 1
+    assert ATLANT not in matches(er_con)  # a gated candidate never becomes a link
+
+
+def test_review_gate_never_overrides_an_auto_match(er_con) -> None:
+    er_con.execute("UPDATE sanctions SET name = 'Kama Trading House' WHERE id = 'S-KAMA'")
+    gate = FakeGate({"Kama Trading House": 0.0, 'ООО "Атлант"': 0.0,
+                     "ПАО энергетики и электрификации Мосэнерго": 0.0})
+    resolve(er_con, review_gate=gate)
+    assert matches(er_con)[BORDER] == ("S-KAMA", "FUZZY_NAME")
+    assert "Kama Trading House" not in gate.seen  # auto matches are not even scored
+
+
+def test_review_gate_failure_queues_the_whole_band(er_con) -> None:
+    counts = resolve(er_con, thresholds=Thresholds(auto_match=0.97, review=0.80),
+                     review_gate=FakeGate({}, fail=True))
+    assert decisions(er_con)[ATLANT] == decisions(er_con)[BORDER] == "review"
+    assert counts["needs_review"] == 2 and counts["review_gated"] == 0
+
+
+def test_review_gate_does_not_override_an_analyst_decision(er_con, tmp_path) -> None:
+    from supplygraph.agent.actions import ActionStore, build_actions_table
+
+    store = ActionStore(tmp_path / "events.jsonl")
+    thresholds = Thresholds(auto_match=0.97, review=0.80)
+    resolve(er_con, thresholds=thresholds)
+    a, _ = store.propose(er_con, action="confirm_match", lei=BORDER, sanction_id="S-KAMA",
+                         reason="checked registry", evidence=[f"lei:{BORDER}"],
+                         proposed_by="ana", session_id="s", question="q")
+    store.decide(er_con, a.action_id, True, "lead", "ok")
+    build_actions_table(er_con, tmp_path / "events.jsonl")
+    gate = FakeGate({'ООО "Атлант"': 0.9, "Kama Trading House": 0.0})
+    resolve(er_con, thresholds=thresholds, review_gate=gate)
+    assert matches(er_con)[BORDER] == ("S-KAMA", "ANALYST_CONFIRMED")
+    assert "Kama Trading House" not in gate.seen
+
+
+def test_review_gate_training_refuses_a_gold_set_too_small_to_learn_from(er_con,
+                                                                         tmp_path) -> None:
+    records = list(er_records().values())
+    ev.write_eval_set(tmp_path / "eval", records, ev.identifier_labels(er_con, records))
+    with pytest.raises(ValueError, match="too few dev"):
+        ev.train_review_model(er_con, tmp_path / "eval")

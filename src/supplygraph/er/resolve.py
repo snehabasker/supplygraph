@@ -25,6 +25,7 @@ import duckdb
 from supplygraph.agent.actions import CONFIRM_MATCH, approved_match_decisions
 from supplygraph.er.adjudicate import Adjudicator, Decision
 from supplygraph.er.matcher import Candidate, Matcher, MatcherConfig, Party
+from supplygraph.er.review_gate import ReviewScorer, gate_scores
 from supplygraph.warehouse import IDENTIFIER_METHODS, ORG_SCHEMAS
 
 log = logging.getLogger(__name__)
@@ -133,6 +134,8 @@ class CachedAdjudicator:
 
 ANALYST_CONFIRMED = "ANALYST_CONFIRMED"
 ANALYST_DISMISSED = "ANALYST_DISMISSED"
+# A review-band candidate the learned gate scored below its threshold (er/learned.py).
+REVIEW_GATE = "REVIEW_GATE"
 
 
 def analyst_decision(human: dict, score: float | None) -> tuple[str, str, float, str]:
@@ -144,17 +147,29 @@ def analyst_decision(human: dict, score: float | None) -> tuple[str, str, float,
     return NO_MATCH, ANALYST_DISMISSED, score if score is not None else 0.0, note
 
 
+def is_auto_match(candidate: Candidate, thresholds: Thresholds) -> bool:
+    return candidate.score >= thresholds.auto_match and not candidate.generic
+
+
 def decide(
     candidate: Candidate,
     thresholds: Thresholds,
     adjudicator: Adjudicator | None,
     company: Party,
     sanction: Party,
+    gate: tuple[float, float] | None = None,
 ) -> tuple[str, str, float, str | None]:
-    """Returns (decision, method, confidence, reasoning)."""
-    if candidate.score >= thresholds.auto_match and not candidate.generic:
+    """Returns (decision, method, confidence, reasoning).
+
+    `gate` is (probability, threshold) from the learned review gate, or None (no gate, or it
+    failed): then the candidate is queued as before."""
+    if is_auto_match(candidate, thresholds):
         # Ontology invariant: only identifier matches carry confidence 1.0.
         return MATCH, "FUZZY_NAME", min(candidate.score, 0.99), None
+    if gate is not None and gate[0] < gate[1]:
+        # Not worth a review: recorded (and auditable in er_candidates), never linked.
+        return (NO_MATCH, REVIEW_GATE, round(gate[0], 4),
+                f"review gate: p={gate[0]:.3f} < {gate[1]:.2f}")
     if adjudicator is None:
         return REVIEW, "NEEDS_REVIEW", candidate.score, None
     verdict = adjudicator.adjudicate(company, sanction, candidate)
@@ -169,6 +184,7 @@ def resolve(
     adjudicator: Adjudicator | None = None,
     cfg: MatcherConfig | None = None,
     thresholds: Thresholds | None = None,
+    review_gate: ReviewScorer | None = None,
 ) -> dict[str, int]:
     thresholds = thresholds or Thresholds()
     companies = load_company_parties(con)
@@ -191,14 +207,20 @@ def resolve(
     unresolved = [c for c in companies if c.id not in resolved]
     analyst = approved_match_decisions(con)
     rows = []
-    for cand in best_candidates(unresolved, matcher, thresholds.review):
+    best = best_candidates(unresolved, matcher, thresholds.review)
+    # One batch for the whole review band (one round-trip per 200 on SageMaker).
+    gated = gate_scores(review_gate, [c for c in best if not is_auto_match(c, thresholds)
+                                      and (c.left_id, c.right_id) not in analyst])
+    for cand in best:
         human = analyst.get((cand.left_id, cand.right_id))
         if human is not None:
             decision, method, confidence, reasoning = analyst_decision(human, cand.score)
         else:
+            prob = gated[0].get((cand.left_id, cand.right_id)) if gated else None
             decision, method, confidence, reasoning = decide(
                 cand, thresholds, adjudicator, by_company[cand.left_id],
-                by_sanction[cand.right_id])
+                by_sanction[cand.right_id],
+                gate=(prob, gated[1]) if gated and prob is not None else None)
         rows.append([cand.left_id, cand.right_id, cand.score, cand.name_score,
                      cand.country_relation, cand.left_name, cand.right_name,
                      decision, method, confidence, reasoning])
@@ -242,6 +264,7 @@ def resolve(
         "llm_matches": sum(r[7] == MATCH and r[8] == "LLM_ADJUDICATED" for r in rows),
         "llm_rejections": sum(r[7] == NO_MATCH and r[8] == "LLM_ADJUDICATED" for r in rows),
         "needs_review": sum(r[7] == REVIEW for r in rows),
+        "review_gated": sum(r[8] == REVIEW_GATE for r in rows),
         "analyst_confirmed": sum(r[8] == ANALYST_CONFIRMED for r in rows),
         "analyst_dismissed": sum(r[8] == ANALYST_DISMISSED for r in rows),
     }

@@ -23,6 +23,7 @@ from typing import Any
 
 import duckdb
 
+from supplygraph import llm
 from supplygraph.agent.actions import (
     ACTIONS,
     CONFIRM_MATCH,
@@ -34,11 +35,11 @@ from supplygraph.agent.actions import (
     ActionStore,
 )
 from supplygraph.agent.tools import GraphTools, ToolError, collect_refs
+from supplygraph.llm import FALLBACK_BETA  # noqa: F401  (re-exported for tests)
 
 log = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "claude-opus-5-5"
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
 INSUFFICIENT = "INSUFFICIENT DATA"
 MAX_RESULT_CHARS = 20_000
 # Bump when the system prompt or a tool description changes (checked against prompts.lock.json).
@@ -212,12 +213,9 @@ class Agent:
         self.max_steps = max_steps
         self.sessions_dir = sessions_dir
         self.actor = actor or f"agent:{self.model}"
-        if client is None:
-            import anthropic
-
-            # Credentials: ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or an `ant auth` profile.
-            client = anthropic.Anthropic()
-        self.client = client
+        # Anthropic API or Amazon Bedrock (SUPPLYGRAPH_LLM_PROVIDER); see supplygraph/llm.py.
+        self.provider = llm.provider()
+        self.client = client if client is not None else llm.make_client(self.provider)
         self.tool_specs = self.tools.specs + (ACTION_SPECS if store is not None else [])
 
     # --- tool execution -------------------------------------------------------------
@@ -263,19 +261,24 @@ class Agent:
 
     def _create(self, messages: list) -> Any:
         return self.client.beta.messages.create(
-            model=self.model,
+            model=llm.model_id(self.model, self.provider),
             max_tokens=16000,
             system=[{"type": "text", "text": SYSTEM_PROMPT,
                      "cache_control": {"type": "ephemeral"}}],
             tools=self.tool_specs,
             messages=messages,
             output_config={"effort": self.effort},
-            # On a safety decline, the API re-runs on a fallback model instead of failing.
-            betas=[FALLBACK_BETA],
-            fallbacks="default",
+            # On a safety decline, re-run on a fallback model instead of failing: server-side
+            # on the API, by the client's middleware on Bedrock.
+            **llm.fallback_params(self.provider),
         )
 
     def ask(self, question: str) -> AgentResult:
+        # One session is one conversation: a fallback, once taken, holds for its later turns.
+        with llm.fallback_scope(self.provider):
+            return self._ask(question)
+
+    def _ask(self, question: str) -> AgentResult:
         import anthropic as a
 
         result = AgentResult(session_id=f"S-{uuid.uuid4().hex[:12]}", question=question,

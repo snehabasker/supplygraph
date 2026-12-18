@@ -21,12 +21,13 @@ from typing import Protocol
 
 from pydantic import BaseModel
 
+from supplygraph import llm
 from supplygraph.er.matcher import Candidate, Party
+from supplygraph.llm import FALLBACK_BETA  # noqa: F401  (re-exported for tests)
 
 log = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "claude-opus-5-5"
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # Bump when the prompt or MatchVerdict changes (checked against prompts.lock.json).
 PROMPT_VERSION = "v1"
 
@@ -96,15 +97,15 @@ class ClaudeAdjudicator:
         self.model = model or os.getenv("SUPPLYGRAPH_LLM_MODEL", DEFAULT_MODEL)
         self.effort = effort
         self._anthropic = anthropic
-        # Credentials resolve from ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or an `ant auth` profile.
-        self._client = client or anthropic.Anthropic()
+        self.provider = llm.provider()
+        self._client = client or llm.make_client(self.provider)
 
     def adjudicate(self, company: Party, sanction: Party, candidate: Candidate) -> Decision | None:
         a = self._anthropic
         payload = build_payload(company, sanction, candidate)
         try:
             response = self._client.beta.messages.parse(
-                model=self.model,
+                model=llm.model_id(self.model, self.provider),
                 max_tokens=4096,
                 system=SYSTEM_PROMPT,
                 messages=[{
@@ -114,9 +115,9 @@ class ClaudeAdjudicator:
                 }],
                 output_format=MatchVerdict,
                 output_config={"effort": self.effort},
-                # On a safety decline, the API re-runs on a fallback model instead of failing.
-                betas=[FALLBACK_BETA],
-                fallbacks="default",
+                # On a safety decline, re-run on a fallback model (API: server-side; Bedrock:
+                # the client's middleware).
+                **llm.fallback_params(self.provider),
             )
         except (a.AuthenticationError, a.PermissionDeniedError, a.BadRequestError):
             raise  # misconfiguration or a bug: fail loudly, don't quietly queue everything

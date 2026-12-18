@@ -28,7 +28,9 @@ from pathlib import Path
 
 import duckdb
 
+from supplygraph.er import learned
 from supplygraph.er.adjudicate import Adjudicator
+from supplygraph.er.learned import ReviewModel
 from supplygraph.er.matcher import Candidate, Matcher, MatcherConfig, Party
 from supplygraph.er.resolve import (
     MATCH,
@@ -36,6 +38,7 @@ from supplygraph.er.resolve import (
     Thresholds,
     company_party,
     decide,
+    is_auto_match,
     load_sanction_parties,
 )
 from supplygraph.er.vectors import VectorIndex
@@ -233,6 +236,21 @@ DEFAULT_VECTOR_K = 10  # nearest sanctions names per company name, when vectors 
 THRESHOLD_GRID = tuple(round(0.60 + 0.01 * i, 2) for i in range(40))
 
 
+def live_population(con: duckdb.DuckDBPyConnection, eval_dir: Path
+                    ) -> tuple[dict[str, Party], dict[str, set[str]], dict[str, str], list[Party]]:
+    """The gold set restricted to sanctions records still in the warehouse."""
+    parties, gold, splits = load_eval_set(eval_dir)
+    sanctions = load_sanction_parties(con)
+    live_ids = {p.id for p in sanctions}
+    # Sanctions records can be delisted or merged after the eval set was built: drop positives
+    # whose gold record is gone rather than counting them as misses.
+    for lei in [lei for lei, ids in gold.items() if ids and not ids & live_ids]:
+        del gold[lei]
+    gold = {lei: ids & live_ids for lei, ids in gold.items()}
+    parties = {lei: p for lei, p in parties.items() if lei in gold}
+    return parties, gold, splits, sanctions
+
+
 def evaluate(
     con: duckdb.DuckDBPyConnection,
     eval_dir: Path,
@@ -245,15 +263,7 @@ def evaluate(
     cfg = cfg or MatcherConfig()
     if vector_index is not None and cfg.vector_k == 0:
         cfg = replace(cfg, vector_k=DEFAULT_VECTOR_K)
-    parties, gold, splits = load_eval_set(eval_dir)
-    sanctions = load_sanction_parties(con)
-    live_ids = {p.id for p in sanctions}
-    # Sanctions records can be delisted or merged after the eval set was built: drop positives
-    # whose gold record is gone rather than counting them as misses.
-    for lei in [lei for lei, ids in gold.items() if ids and not ids & live_ids]:
-        del gold[lei]
-    gold = {lei: ids & live_ids for lei, ids in gold.items()}
-    parties = {lei: p for lei, p in parties.items() if lei in gold}
+    parties, gold, splits, sanctions = live_population(con, eval_dir)
     by_sanction = {p.id: p for p in sanctions}
 
     def auto_ok(cand: Candidate) -> bool:  # same rule as resolve.decide
@@ -354,3 +364,116 @@ def evaluate(
             "llm_calls": cached.calls, "llm_cache_hits": cached.hits,
         }
     return report
+
+
+# --- learned review gate (er/learned.py) -------------------------------------------------
+
+MIN_GATE_RECALL = 0.95  # share of the dev review band's true matches the gate must keep
+GATE_GRID = tuple(round(0.01 * i, 2) for i in range(1, 100))
+
+
+def choose_gate_threshold(probs: list[float], is_true: list[bool],
+                          min_recall: float = MIN_GATE_RECALL) -> float:
+    """Highest threshold that keeps >= min_recall of the band's true matches (dev only)."""
+    total = sum(is_true)
+    if total == 0:
+        return 0.0  # nothing to protect on dev: don't gate on no evidence
+    best = 0.0
+    for t in GATE_GRID:
+        kept = sum(1 for p, y in zip(probs, is_true, strict=True) if y and p >= t)
+        if kept / total >= min_recall:
+            best = t
+    return best
+
+
+def gate_report(band: list[Candidate], probs: dict[tuple[str, str], float], threshold: float,
+                gold: dict[str, set[str]]) -> dict:
+    """Rule review band vs gated band on one split, with every true match the gate drops."""
+    def true(c: Candidate) -> bool:
+        return c.right_id in gold[c.left_id]
+
+    kept = [c for c in band if probs[(c.left_id, c.right_id)] >= threshold]
+    return {
+        "rule_queue": {"size": len(band), "true_matches": sum(map(true, band))},
+        "gated_queue": {"size": len(kept), "true_matches": sum(map(true, kept))},
+        "dropped_true_matches": [
+            {"lei": c.left_id, "company": c.left_name, "matched": c.right_name,
+             "sanction_id": c.right_id, "score": round(c.score, 3),
+             "p": round(probs[(c.left_id, c.right_id)], 3)}
+            for c in band if true(c) and c not in kept],
+    }
+
+
+def train_review_model(con: duckdb.DuckDBPyConnection, eval_dir: Path,
+                       cfg: MatcherConfig | None = None,
+                       thresholds: Thresholds | None = None) -> tuple[ReviewModel, dict]:
+    """Fit the review gate on the dev split; report it on test (never tuned there).
+
+    Training rows: every dev company's top candidate (labels from identifiers). The gate
+    threshold is chosen on 5-fold cross-validated dev probabilities, so it is not flattered by
+    the model's fit to its own training rows; the final model is then fit on all of dev."""
+    import numpy as np
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.model_selection import StratifiedKFold, cross_val_predict
+
+    cfg = cfg or MatcherConfig()
+    thresholds = thresholds or Thresholds()
+    parties, gold, splits, sanctions = live_population(con, eval_dir)
+    top1, _ = top1_predictions(parties, sanctions, gold, cfg, min_score=0.5)
+
+    def rows(split: str) -> list[Candidate]:
+        return [c for lei, c in sorted(top1.items()) if c is not None and splits[lei] == split]
+
+    def xy(cands: list[Candidate]):
+        x = np.array([learned.features(learned.candidate_row(c)) for c in cands], dtype=float)
+        y = np.array([c.right_id in gold[c.left_id] for c in cands], dtype=bool)
+        return x, y
+
+    def band(cands: list[Candidate]) -> list[Candidate]:  # what `resolve` would queue
+        return [c for c in cands if c.score >= thresholds.review
+                and not is_auto_match(c, thresholds)]
+
+    dev, test = rows("dev"), rows("test")
+    x_dev, y_dev = xy(dev)
+    if y_dev.sum() < 5 or (~y_dev).sum() < 5:
+        raise ValueError("too few dev positives/negatives to train the review gate")
+
+    def model() -> LogisticRegression:
+        return LogisticRegression(C=1.0, max_iter=1000)
+
+    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=0)
+    cv_probs = cross_val_predict(model(), x_dev, y_dev, cv=cv, method="predict_proba")[:, 1]
+    dev_p = {(c.left_id, c.right_id): float(p) for c, p in zip(dev, cv_probs, strict=True)}
+    dev_band = band(dev)
+    threshold = choose_gate_threshold([dev_p[(c.left_id, c.right_id)] for c in dev_band],
+                                      [c.right_id in gold[c.left_id] for c in dev_band])
+
+    fitted = model().fit(x_dev, y_dev)
+    review_model = ReviewModel(
+        weights=tuple(round(float(w), 6) for w in fitted.coef_[0]),
+        bias=round(float(fitted.intercept_[0]), 6), threshold=threshold,
+        trained_on={"split": "dev", "rows": len(dev), "positives": int(y_dev.sum()),
+                    "eval_set": eval_set_fingerprint(eval_dir),
+                    "min_gate_recall": MIN_GATE_RECALL})
+
+    test_band = band(test)
+    test_probs, _ = review_model.score([learned.candidate_row(c) for c in test_band])
+    test_p = {(c.left_id, c.right_id): p for c, p in zip(test_band, test_probs, strict=True)}
+    report = {
+        "threshold_chosen_on_dev": threshold,
+        "rule_thresholds": asdict(thresholds),
+        "weights": dict(zip(learned.FEATURES, review_model.weights, strict=True)),
+        "bias": review_model.bias,
+        "dev_cross_validated": gate_report(dev_band, dev_p, threshold, gold),
+        "test": gate_report(test_band, test_p, threshold, gold),
+    }
+    return review_model, report
+
+
+def eval_set_fingerprint(eval_dir: Path) -> str:
+    digest = hashlib.sha256()
+    for name in ("gold_pairs.csv", "gleif_records.jsonl"):
+        path = eval_dir / name
+        if path.exists():
+            digest.update(path.read_bytes())
+    return digest.hexdigest()[:16]

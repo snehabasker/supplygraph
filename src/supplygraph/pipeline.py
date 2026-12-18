@@ -116,9 +116,13 @@ def build(settings: Settings) -> dict[str, int]:
                                    settings.doors_dir)
 
 
-def resolve_entities(settings: Settings, use_llm: bool = False) -> dict[str, int]:
+def resolve_entities(settings: Settings, use_llm: bool = False,
+                     review_gate: str | None = None) -> dict[str, int]:
+    """`review_gate`: off / local / sagemaker (default: SUPPLYGRAPH_REVIEW_GATE, else off)."""
     from supplygraph.er.resolve import resolve
+    from supplygraph.er.review_gate import load_gate
 
+    gate = load_gate(review_gate, settings.data_dir)  # fail on misconfiguration before work
     adjudicator = None
     if use_llm:
         from supplygraph.er.adjudicate import ClaudeAdjudicator
@@ -130,7 +134,7 @@ def resolve_entities(settings: Settings, use_llm: bool = False) -> dict[str, int
         with warehouse.connect(path) as con:
             # Fold the action log first: a decision approved since the last build applies now.
             build_actions_table(con, settings.actions_log)
-            return resolve(con, adjudicator)
+            return resolve(con, adjudicator, review_gate=gate)
 
     if not settings.staged_publish:
         return run(settings.warehouse_path)
@@ -172,6 +176,29 @@ def evaluate_entities(settings: Settings, eval_dir: Path, use_llm: bool = False,
         index = PgVectorIndex(settings.pgvector_dsn)
     with index as vector_index, warehouse.connect(settings.warehouse_path) as con:
         return evaluate(con, eval_dir, adjudicator=adjudicator, vector_index=vector_index)
+
+
+def train_review_model(settings: Settings, eval_dir: Path) -> dict:
+    """Fit the learned review gate on the dev split (er/learned.py), save it under
+    data/models/, and return its dev/test report."""
+    from supplygraph.er.evaluate import train_review_model as train
+    from supplygraph.er.review_gate import model_path
+
+    with warehouse.connect(settings.warehouse_path) as con:
+        model, report = train(con, eval_dir)
+    path = model_path(settings.data_dir)
+    model.save(path)
+    return {"model": str(path), **report}
+
+
+def package_review_model(settings: Settings, out: Path | None = None) -> Path:
+    """model.tar.gz for the SageMaker endpoint (deploy/aws)."""
+    from supplygraph.er.review_gate import model_path, package
+
+    source = model_path(settings.data_dir)
+    if not source.exists():
+        raise ValueError(f"no review model at {source}; run `supplygraph train-review-model`")
+    return package(source, out or source.with_suffix(".tar.gz"))
 
 
 def index_er_vectors(settings: Settings) -> dict[str, int]:

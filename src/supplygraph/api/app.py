@@ -282,11 +282,12 @@ def create_app(
             detail = ((exc.body or {}).get("error") or {}).get("message") \
                 if isinstance(exc.body, dict) else None
             raise HTTPException(502, f"Claude API error: {detail or exc}") from exc
-        except TypeError as exc:
-            if "authentication" not in str(exc):
+        except (TypeError, RuntimeError) as exc:
+            from supplygraph import llm
+
+            if not llm.missing_credentials(exc):
                 raise
-            raise HTTPException(503, "No Claude credentials configured (ANTHROPIC_API_KEY); "
-                                     "API usage needs prepaid API credit.") from exc
+            raise HTTPException(503, llm.credentials_hint()) from exc
 
     if a2a:
         # Before the SPA catch-all, so /.well-known/agent-card.json and /a2a resolve.

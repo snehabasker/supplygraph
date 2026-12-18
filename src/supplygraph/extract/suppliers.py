@@ -27,6 +27,7 @@ from typing import Literal, Protocol
 import duckdb
 from pydantic import BaseModel
 
+from supplygraph import llm
 from supplygraph.er.normalize import normalize
 from supplygraph.extract.text import (
     SUPPLY_CUE,
@@ -36,6 +37,7 @@ from supplygraph.extract.text import (
     org_names,
     split_sentences,
 )
+from supplygraph.llm import FALLBACK_BETA  # noqa: F401  (re-exported for tests)
 
 log = logging.getLogger(__name__)
 
@@ -43,7 +45,6 @@ RULES = "RULES"
 LLM = "LLM"
 METHODS = (RULES, LLM)
 DEFAULT_MODEL = "claude-opus-5-5"
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # Bump when the prompt or schema changes, so cached answers to the old prompt are not reused.
 PROMPT_VERSION = "v1"
 
@@ -241,14 +242,15 @@ class ClaudeExtractor:
         self.model = model or os.getenv("SUPPLYGRAPH_LLM_MODEL", DEFAULT_MODEL)
         self.effort = effort
         self._anthropic = anthropic
-        self._client = client or anthropic.Anthropic()
+        self.provider = llm.provider()
+        self._client = client or llm.make_client(self.provider)
         self.ungrounded = 0
 
     def classify(self, passage: Passage, filer: FilerContext) -> PassageRelations | None:
         a = self._anthropic
         try:
             response = self._client.beta.messages.parse(
-                model=self.model,
+                model=llm.model_id(self.model, self.provider),
                 max_tokens=8192,
                 system=SYSTEM_PROMPT,
                 messages=[{
@@ -258,8 +260,7 @@ class ClaudeExtractor:
                 }],
                 output_format=PassageRelations,
                 output_config={"effort": self.effort},
-                betas=[FALLBACK_BETA],
-                fallbacks="default",
+                **llm.fallback_params(self.provider),
             )
         except (a.AuthenticationError, a.PermissionDeniedError, a.BadRequestError):
             raise  # misconfiguration: fail loudly rather than silently extracting nothing
