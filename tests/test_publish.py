@@ -125,10 +125,10 @@ def test_staged_resolve_keeps_the_warehouse_readable(demo_settings: Settings,
     real = resolve_module.resolve
     seen: list[int] = []
 
-    def resolve_and_read(con, adjudicator=None):
+    def resolve_and_read(con, adjudicator=None, **kw):
         with duckdb.connect(str(demo_settings.warehouse_path), read_only=True) as reader:
             seen.append(reader.execute("SELECT count(*) FROM companies").fetchone()[0])
-        return real(con, adjudicator)
+        return real(con, adjudicator, **kw)
 
     monkeypatch.setattr(resolve_module, "resolve", resolve_and_read)
     pipeline.resolve_entities(replace(demo_settings, staged_publish=True))

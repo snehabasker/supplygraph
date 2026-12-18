@@ -102,6 +102,34 @@ docker compose up -d --wait pgvector     # PGVECTOR_DSN in .env (see .env.exampl
 supplygraph evaluate-er --vectors --track
 ```
 
+### Learned review gate
+
+The rule matcher's review band (0.90 <= score < 0.97) is where Claude or an analyst spends
+effort, and on test most of it is not a match. `supplygraph train-review-model` fits a
+logistic regression on every dev company's top candidate. The features are score, name score,
+country match/mismatch, name length in tokens, single-token flag and name-length ratio;
+identifiers are never features, since they produce the labels. The gate threshold is the
+highest one that keeps >= 95 % of the dev band's true matches, scored on 5-fold
+cross-validated dev probabilities. The final model is fit on all of dev; test is only reported.
+
+| Review band | Dev (cross-validated) | Test |
+|---|---:|---:|
+| Rule band: candidates / true matches | 44 / 23 | 44 / 14 |
+| Rule band + gate (p >= 0.66): candidates / true matches | 25 / 22 | **22 / 14** |
+
+On test the gate halves the queue and drops no true match. On dev it dropped 1 of 23, the
+5 % the threshold allows. Used as a *matcher* instead (the same model with thresholds chosen
+by `choose_thresholds` on dev), it gave exactly the rule matcher's test numbers (precision
+0.969, recall 0.760). Auto-match therefore stays rule-based, and the model only gates the
+review band. Gated candidates are recorded as `no_match` / `REVIEW_GATE` with their
+probability; they are never sent to Claude and never become links. On the production warehouse
+the gate removed both review items, "РН-Капитал" ~ "РТ-капитал" (p 0.57) and "ASML Hong Kong
+Limited" ~ "Hong Kong" (p 0.37); reading them, both are correct non-matches. Served locally or
+from a SageMaker serverless endpoint: [aws.md](aws.md).
+
+Caveat: 14 test matches is a small sample. "No true match dropped" means "none of 14", and
+the 95 % floor says to expect about one in twenty to be dropped over time.
+
 ### Known limitations
 
 - **Chinese-script names find no candidates** (9 test misses). Sanctions lists use English

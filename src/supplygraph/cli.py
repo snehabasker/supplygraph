@@ -154,10 +154,54 @@ def build() -> None:
 @app.command()
 def resolve(
     llm: bool = typer.Option(False, help="Ask Claude to adjudicate the review band."),
+    review_gate: str = typer.Option(
+        None, help="Learned review gate: off, local (data/models) or sagemaker "
+                   "(SUPPLYGRAPH_SAGEMAKER_ENDPOINT). Default: SUPPLYGRAPH_REVIEW_GATE, else off."),
 ) -> None:
     """Fuzzy-match companies to sanctions records (after `build`)."""
-    for key, n in pipeline.resolve_entities(load_settings(), use_llm=llm).items():
+    try:
+        counts = pipeline.resolve_entities(load_settings(), use_llm=llm, review_gate=review_gate)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+    for key, n in counts.items():
         typer.echo(f"{key:<18}{n:>8}")
+
+
+@app.command("train-review-model")
+def train_review_model(
+    eval_dir: Path = typer.Option(DEFAULT_EVAL_DIR),
+    out: Path = typer.Option(Path("data/er_review_gate_report.json"), help="Full JSON report."),
+    track: bool = typer.Option(False, help=TRACK_HELP),
+) -> None:
+    """Fit the ER review gate on the dev split; report how it shrinks the test review queue."""
+    report = pipeline.train_review_model(load_settings(), eval_dir)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    typer.echo(f"Gate threshold (chosen on dev): {report['threshold_chosen_on_dev']}")
+    typer.echo(f"{'':<24}{'queue':>8}{'true':>8}")
+    for split in ("dev_cross_validated", "test"):
+        for name in ("rule_queue", "gated_queue"):
+            q = report[split][name]
+            typer.echo(f"{split[:4] + ' ' + name:<24}{q['size']:>8}{q['true_matches']:>8}")
+    for d in report["test"]["dropped_true_matches"]:
+        typer.echo(f"  dropped true match (test): {d['company']} -> {d['matched']} p={d['p']}")
+    typer.echo(f"Model -> {report['model']}   report -> {out}")
+    if track:
+        _track("er_review_gate", report, {"min_gate_recall": 0.95})
+
+
+@app.command("sagemaker-package")
+def sagemaker_package(
+    out: Path = typer.Option(None, help="Default: data/models/er_review_model.tar.gz"),
+) -> None:
+    """Build the SageMaker model archive (model.json + inference code) for deploy/aws."""
+    try:
+        path = pipeline.package_review_model(load_settings(), out)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=2) from exc
+    typer.echo(f"SageMaker model archive -> {path}")
 
 
 @app.command("build-eval-set")
@@ -340,11 +384,12 @@ def _claude(call):
         body = exc.body if isinstance(exc.body, dict) else {}
         detail = (body.get("error") or {}).get("message") or str(exc)
         typer.echo(f"Claude API error ({exc.status_code}): {detail}", err=True)
-    except TypeError as exc:  # raised by the SDK when no credentials are configured
-        if "authentication" not in str(exc):
+    except (TypeError, RuntimeError) as exc:  # the SDK's "no credentials" errors
+        from supplygraph import llm
+
+        if not llm.missing_credentials(exc):
             raise
-        typer.echo("No Claude credentials: set ANTHROPIC_API_KEY in .env (API usage needs "
-                   "prepaid API credit; a claude.ai subscription does not cover it).", err=True)
+        typer.echo(llm.credentials_hint(), err=True)
     raise typer.Exit(code=2)
 
 

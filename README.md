@@ -370,6 +370,27 @@ M18 end-to-end and failure checks ([ADR 0022](docs/adr/0022-kubernetes-worker-st
 [deploy/README.md](deploy/README.md) for the guide, [docs/adr/](docs/adr/) for the
 architecture decision records, and [docs/demo.md](docs/demo.md) for a five-minute walkthrough.
 
+### AWS: Claude on Bedrock, a learned review gate on SageMaker
+
+```powershell
+$env:SUPPLYGRAPH_LLM_PROVIDER = "bedrock"; $env:AWS_REGION = "eu-west-3"
+supplygraph ask "..."                         # every Claude caller now goes through Bedrock
+supplygraph train-review-model                # ER review gate, trained on dev
+supplygraph sagemaker-package; terraform -chdir=deploy/aws apply -var aws_profile=...
+supplygraph resolve --review-gate sagemaker   # serverless endpoint scores the review band
+```
+
+- **One provider switch.** All four Claude callers get their client from `llm.py`. On
+  Bedrock, refusal fallback runs client-side (SDK middleware), since Bedrock has no
+  server-side `fallbacks`.
+- **A model worth serving.** The learned gate halves the test review queue (44 → 22) and keeps
+  all 14 true matches. Auto-match stays rule-based, because the model did not beat it there.
+- **Same code in both places.** The SageMaker archive holds the stdlib-only scoring module,
+  copied verbatim, so the endpoint scores exactly like `resolve --review-gate local`.
+- **Serverless, least privilege, fails safe.** No idle cost; the app may invoke only this
+  endpoint; if scoring fails, the whole rule band is queued. See [docs/aws.md](docs/aws.md) and
+  [ADR 0023](docs/adr/0023-aws-bedrock-provider-sagemaker-review-gate.md).
+
 ## Development
 
 ```powershell
@@ -418,6 +439,7 @@ Neo4j service container on every push and PR.
 - [x] **M15 — IBM DOORS Next:** requirements ingested over OSLC RM (discovery chain, paging, Jazz form/Basic auth, configuration context), linked to the companies they name, loaded into Neo4j with ELM work-item traces (tested against a fake Jazz server; live run pending server access)
 - [x] **M16 — GitLab Duo:** Duo MCP config for both MCP servers with name-approved read-only tools, project rules for Duo, and a GitLab CI pipeline mirroring GitHub CI (all checked by tests)
 - [x] **M17 — RDF view:** OWL 2 ontology aligned to GLEIF L1/L2 and OSLC RM, warehouse exported as RDF into Oxigraph, SHACL shapes for the ontology invariants (each tested with a deliberate violation), the graph-bench path questions in SPARQL matching the warehouse gold 831/831
+- [x] **M19 — AWS:** Claude on Amazon Bedrock behind one provider switch (client-side refusal fallback, per-session pinning); a learned ER review gate, dev-trained, that halves the test review queue (44 → 22) and keeps all 14 true matches, served from a SageMaker serverless endpoint deployed by Terraform (tested offline; live account run pending)
 - [x] **M18 — Kubernetes, for real:** the Celery worker, Redis and Neo4j in the Helm chart; approving a match decision queues `resolve`, which works on a copy of the warehouse and swaps it in atomically (the API keeps serving); Pod Security "restricted", default-deny NetworkPolicies; Terraform creates a kind cluster and the release; CI deploys and tests failover (worker pod killed mid-job → requeued, Redis restart → job survives)
 
 ## Data & licensing

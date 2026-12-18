@@ -28,3 +28,4 @@ edited to reverse a decision; a new record supersedes it.
 | [0020](0020-gitlab-duo-uses-the-mcp-servers.md) | GitLab Duo reaches SupplyGraph through the existing MCP servers | Accepted |
 | [0021](0021-rdf-view-of-the-graph.md) | An RDF view of the graph: OWL ontology, SHACL shapes, SPARQL beside Cypher | Accepted |
 | [0022](0022-kubernetes-worker-staged-publish-terraform.md) | Kubernetes: the worker in the cluster, staged publish, Terraform, tested failover | Accepted |
+| [0023](0023-aws-bedrock-provider-sagemaker-review-gate.md) | AWS: Claude on Bedrock as a provider switch, a learned review gate on SageMaker | Accepted |

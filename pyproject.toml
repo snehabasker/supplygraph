@@ -43,6 +43,16 @@ rdf = [
     "pyshacl>=0.30,<1",
     "pyoxigraph>=0.5,<1",
 ]
+# Amazon Bedrock as the Claude provider (SUPPLYGRAPH_LLM_PROVIDER=bedrock) and the SageMaker
+# review-gate endpoint (SUPPLYGRAPH_REVIEW_GATE=sagemaker); docs/aws.md.
+aws = [
+    "anthropic[bedrock]>=1.17,<2",
+    "boto3>=1.35,<2",
+]
+# Training the ER review gate (`train-review-model`); scoring needs only the stdlib.
+ml = [
+    "scikit-learn>=1.5,<2",
+]
 ui = [
     "fastapi>=0.115,<1",
     "uvicorn>=0.30,<1",
@@ -50,7 +60,7 @@ ui = [
     "a2a-sdk[http-server]>=1.4,<2",
 ]
 dev = [
-    "supplygraph[orchestration,llm,ui,tracking,vectors,worker,mcp,rdf]",
+    "supplygraph[orchestration,llm,ui,tracking,vectors,worker,mcp,rdf,aws,ml]",
     "pytest>=8.0",
     "pytest-cov>=5.0",
     "ruff>=0.6",
@@ -81,6 +91,10 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 # Cyrillic text is the point here (transliteration tables, Russian company-name fixtures).
 "src/supplygraph/er/normalize.py" = ["RUF001"]
 "tests/test_er.py" = ["RUF001"]
+# These two run inside the SageMaker scikit-learn container (Python 3.9): no zip(strict=),
+# no 3.10+ rewrites. tests/test_review_gate.py parses them with the 3.9 grammar.
+"src/supplygraph/er/learned.py" = ["B905", "UP"]
+"deploy/sagemaker/inference.py" = ["B905", "UP"]
 
 [tool.ruff.lint.flake8-bugbear]
 # Typer declares CLI options via default values; that's the intended API.

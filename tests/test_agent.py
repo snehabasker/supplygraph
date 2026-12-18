@@ -208,6 +208,42 @@ def test_grounded_answer_and_request_shape(graph, store) -> None:
     assert TSMC in tool_result["content"]
 
 
+def test_on_bedrock_a_refused_session_stays_on_the_fallback_model(graph, monkeypatch) -> None:
+    """Bedrock has no server-side fallback: the client middleware re-runs a refused turn on
+    the fallback model, and the session's later turns stay there (one fallback scope per ask).
+    The real Bedrock client runs over a fake transport."""
+    from test_llm import FakeBedrock, message
+
+    for k, v in {"SUPPLYGRAPH_LLM_PROVIDER": "bedrock", "AWS_REGION": "eu-west-1",
+                 "AWS_ACCESS_KEY_ID": "AKIATESTTESTTESTTEST",
+                 "AWS_SECRET_ACCESS_KEY": "test-secret"}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("SUPPLYGRAPH_BEDROCK_FALLBACK_MODEL", raising=False)
+
+    def respond(body):
+        if body["model"] == "anthropic.claude-opus-5-5":
+            return message(body["model"], [], stop="refusal")
+        if len(body["messages"]) == 1:  # first turn, now on the fallback model
+            return message(body["model"], [{"type": "tool_use", "id": "tu_1",
+                                            "name": "search_companies",
+                                            "input": {"query": "TSMC"}}], stop="tool_use")
+        return message(body["model"], [{"type": "text", "text": f"[lei:{TSMC}]"}])
+
+    fake = FakeBedrock(respond)
+    con, now = graph
+    result = Agent(con, client=fake.client(), now=now).ask("What is TSMC's LEI?")
+
+    assert result.error is None and result.citations == [f"lei:{TSMC}"]
+    assert fake.models == ["anthropic.claude-opus-5-5", "anthropic.claude-opus-4-8",
+                           "anthropic.claude-opus-4-8"]  # pinned: no second refusal round-trip
+    assert all("fallbacks" not in r["body"] for r in fake.requests)
+
+    # A new session starts on the primary model again.
+    fake.requests.clear()
+    Agent(con, client=fake.client(), now=now).ask("again")
+    assert fake.models[0] == "anthropic.claude-opus-5-5"
+
+
 def test_citation_of_a_ref_no_tool_returned_is_flagged_ungrounded(graph) -> None:
     agent, _ = make_agent(graph, [reply(text(f"Apple is sanctioned [lei:{APPLE}].") )])
     result = agent.ask("Is Apple sanctioned?")
