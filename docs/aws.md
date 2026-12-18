@@ -91,10 +91,14 @@ from the queue; it never adds a match.
 
 ## Open items
 
-- **Live run.** Everything above is tested offline: the real Bedrock client over a fake
-  transport (SigV4 signing and fallback middleware included), the SageMaker runtime client
-  under botocore's Stubber, and the packaged handler imported from an extracted archive. A
-  run against a real account is still to do. It covers `evaluate-agent` on Bedrock and the
-  deployed endpoint.
+- **Live run, SageMaker: done (2026-12-18).** Deployed with this Terraform to eu-north-1
+  (`-var region=eu-north-1`), then destroyed. Every top candidate of the ER eval population
+  (666) was scored by the endpoint and by the local model in 4 calls of 200: identical keep /
+  queue decisions (216 kept by both, threshold 0.66), largest probability difference 7e-18,
+  2.5 s for all 666 once warm. First provisioning of the serverless endpoint took ~15 min.
+- **Live run, Bedrock: not possible on the test account.** It is a free-plan account; Claude on
+  Bedrock returns 403 "not available for this account" there. The Bedrock path is tested
+  offline only (real client over a fake transport, SigV4 signing and fallback middleware
+  included). `evaluate-agent` on Bedrock is still to run on an account with Claude access.
 - **Bedrock IAM resource.** `bedrock-mantle:CreateInference` is granted on `*` until the
   model ARN format is confirmed against a live AccessDenied, then narrowed to the two models.
