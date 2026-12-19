@@ -83,6 +83,106 @@ def ingest_filings(
     typer.echo(f"SEC: {len(refs)} filings -> {settings.sec_dir}")
 
 
+@app.command("ingest-training-filings")
+def ingest_training_filings(
+    filers: Path = typer.Option(Path("seeds/training_filers.csv"),
+                                help="CSV with cik, ticker, name (disjoint from the gold set)."),
+    eval_dir: Path = typer.Option(DEFAULT_EVAL_DIR / "extraction"),
+) -> None:
+    """Download the trained extractor's training corpus (needs SEC_USER_AGENT)."""
+    settings = load_settings()
+    refs = pipeline.ingest_training_filings(settings, filers, eval_dir)
+    typer.echo(f"SEC training corpus: {len(refs)} filings -> {settings.sec_train_dir}")
+
+
+@app.command("label-training-set")
+def label_training_set(
+    model: str = typer.Option("qwen2.5:7b", help="Ollama model used as the teacher."),
+    ollama_url: str = typer.Option("http://localhost:11434"),
+    limit: int = typer.Option(None, help="Label only the first N passages (smoke test)."),
+) -> None:
+    """Teacher labels (local LLM, the Claude extractor's prompt) for the training corpus.
+    Resumable: labelled passages are cached."""
+    counts = pipeline.label_training_set(load_settings(), model, ollama_url, limit)
+    typer.echo(f"teacher {model}: {counts}")
+
+
+@app.command("train-extractor")
+def train_extractor(
+    model: str = typer.Option("qwen2.5:7b", help="Teacher whose labels to train on."),
+    base_model: str = typer.Option("microsoft/deberta-v3-small"),
+    epochs: int = typer.Option(6, min=1),
+    lr: float = typer.Option(5e-5),
+    batch_size: int = typer.Option(16, min=1),
+    entity_weight: float = typer.Option(1.0, help="Loss weight of entity tokens vs O."),
+    amp: str = typer.Option("bf16", help="bf16, fp16 or none."),
+    out: Path = typer.Option(Path("data/models/extractor")),
+    track: bool = typer.Option(False, help=TRACK_HELP),
+) -> None:
+    """Fine-tune the token-classification supplier extractor (needs the `ml` extra)."""
+    from supplygraph.extract.model import TrainConfig
+
+    cfg = TrainConfig(base_model=base_model, epochs=epochs, lr=lr, batch_size=batch_size,
+                      entity_weight=entity_weight, amp=amp)
+    result = pipeline.train_extractor(load_settings(), model, out, cfg)
+    for row in result.history:
+        typer.echo(f"epoch {row['epoch']}: loss {row['train_loss']:.4f}  "
+                   f"dev P {row['precision']:.3f} R {row['recall']:.3f} F1 {row['f1']:.3f}"
+                   f" @ {row['threshold']}")
+    typer.echo(f"best epoch {result.best_epoch} (threshold {result.threshold}); "
+               f"{result.train_passages} train / {result.dev_passages} dev passages, "
+               f"{result.train_windows} windows, {result.seconds}s -> {out}")
+    if track:
+        _track("extractor-training", {"dev": result.dev}, {
+            "base_model": base_model, "teacher": model, "epochs": epochs, "lr": lr,
+            "batch_size": batch_size, "entity_weight": entity_weight, "amp": amp,
+            "best_epoch": result.best_epoch, "threshold": result.threshold},
+            series={"train_loss": [(r["epoch"], r["train_loss"]) for r in result.history],
+                    "dev_f1": [(r["epoch"], r["f1"]) for r in result.history]})
+
+
+@app.command("ingest-gleif-rr")
+def ingest_gleif_rr() -> None:
+    """Download GLEIF's relationship-record golden copy (for `evaluate-kge`)."""
+    typer.echo(f"GLEIF relationships: {pipeline.ingest_gleif_rr(load_settings())}")
+
+
+@app.command("evaluate-kge")
+def evaluate_kge(
+    model: list[str] = typer.Option(["complex", "distmult"], help="Embedding models to train "
+                                    "(complex, distmult); none = baselines only."),
+    baselines_only: bool = typer.Option(False, help="Skip the embedding models."),
+    epochs: int = typer.Option(None, min=1),
+    rank: int = typer.Option(None, min=2),
+    reg: float = typer.Option(None, min=0.0),
+    seed: int = typer.Option(0),
+    out: Path = typer.Option(Path("data/kge_eval_report.json")),
+    track: bool = typer.Option(False, help=TRACK_HELP),
+) -> None:
+    """Link prediction on the GLEIF relationship graph: popularity and copy-rule baselines vs
+    ComplEx / DistMult embeddings (filtered MRR, Hits@k; needs the `ml` extra for models)."""
+    overrides = {k: v for k, v in {"epochs": epochs, "rank": rank, "reg": reg}.items()
+                 if v is not None}
+    models = () if baselines_only else tuple(model)
+    report = pipeline.evaluate_kge(load_settings(), models, overrides, seed)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    d = report["data"]
+    typer.echo(f"{d['entities']} entities, {d['relations']} relations; train {d['train']} / "
+               f"valid {d['valid']} / test {d['test']} triples")
+    typer.echo(f"\n{'system':<12}{'split':<7}{'MRR':>7}{'H@1':>7}{'H@3':>7}{'H@10':>7}")
+    for name, s in report["systems"].items():
+        for split_name in ("valid", "test"):
+            m = s[split_name]
+            typer.echo(f"{name:<12}{split_name:<7}{m['mrr']:>7.3f}{m['hits@1']:>7.3f}"
+                       f"{m['hits@3']:>7.3f}{m['hits@10']:>7.3f}")
+    typer.echo(f"Full report -> {out}")
+    if track:
+        flat = {f"{name}_{k}": v for name, s in report["systems"].items()
+                for k, v in s["test"].items()}
+        _track("kge", flat, {"models": list(models), "seed": seed, **overrides})
+
+
 @app.command("extract-suppliers")
 def extract_suppliers(
     method: str = typer.Option("rules", help="rules (baseline, -> POSSIBLE_SUPPLIER) or "
@@ -119,11 +219,16 @@ def build_extraction_eval_set(
 def evaluate_extraction(
     eval_dir: Path = typer.Option(DEFAULT_EVAL_DIR / "extraction"),
     llm: bool = typer.Option(False, help="Also measure the Claude extractor."),
+    model_dir: Path = typer.Option(None, help="Also measure a trained extractor "
+                                              "(train-extractor output, needs the `ml` extra)."),
+    teacher: str = typer.Option(None, help="Also measure an Ollama teacher model, "
+                                           "e.g. qwen2.5:7b."),
     out: Path = typer.Option(Path("data/extraction_eval_report.json")),
     track: bool = typer.Option(False, help=TRACK_HELP),
 ) -> None:
     """Supplier-extraction precision/recall on the hand-labelled gold set."""
-    report = pipeline.evaluate_extraction(load_settings(), eval_dir, use_llm=llm)
+    report = pipeline.evaluate_extraction(load_settings(), eval_dir, use_llm=llm,
+                                          model_dir=model_dir, teacher_model=teacher)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     typer.echo(f"{report['passages']} passages from {report['filers']} filings; "

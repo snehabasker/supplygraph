@@ -68,6 +68,17 @@ class Settings:
         return self.raw_dir / "sec"
 
     @property
+    def gleif_rr_dir(self) -> Path:
+        """GLEIF relationship-record golden copy, for the KG-embedding benchmark (kge/)."""
+        return self.raw_dir / "gleif_rr"
+
+    @property
+    def sec_train_dir(self) -> Path:
+        """Annual reports of the *training* filers for the trained extractor (extract/training.py),
+        kept apart from sec_dir so they never mix with the gold-set filers."""
+        return self.raw_dir / "sec_train"
+
+    @property
     def gdelt_dir(self) -> Path:
         return self.raw_dir / "gdelt"
 

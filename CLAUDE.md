@@ -27,6 +27,12 @@
   `resolve --review-gate local|sagemaker`, `sagemaker-package`, `terraform -chdir=deploy/aws apply`.
   `er/learned.py` ships inside the SageMaker archive: stdlib only, Python 3.9 syntax (tests enforce).
   Retrain + redeploy the gate whenever the ER eval set is rebuilt.
+- Trained extractor (docs/extraction.md): `ingest-training-filings` (refuses gold-set CIKs),
+  `label-training-set` (Ollama teacher, resumable cache), `train-extractor`,
+  `evaluate-extraction --model-dir data/models/extractor`. Choose epochs/thresholds on dev
+  filers only; score the gold set once, with the final model. Needs the `ml` extra (torch cu128).
+- KG embeddings (docs/kge.md): `ingest-gleif-rr`, `evaluate-kge [--baselines-only]`. A model
+  result only counts against the 2-hop rule baseline, not popularity.
 - Neo4j: `docker compose up -d --wait`; queries via `docker exec -i supplygraph-neo4j cypher-shell` (pipe from bash, not PowerShell — PowerShell adds a BOM)
 
 ## Definition of done (every change)

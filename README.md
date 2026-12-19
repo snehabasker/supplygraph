@@ -150,12 +150,24 @@ evidence.
 supplygraph extract-suppliers --method rules   # baseline -> POSSIBLE_SUPPLIER (review queue)
 supplygraph extract-suppliers --method llm     # Claude -> SUPPLIES (needs Anthropic credentials)
 supplygraph evaluate-extraction [--llm]        # precision/recall on the hand-labelled gold set
+
+# a trained extractor: NER + relation-to-filer in one DeBERTa token classifier
+supplygraph ingest-training-filings            # 101 other companies' 10-Ks (never the gold filers)
+supplygraph label-training-set                 # teacher labels: local qwen2.5:7b, the Claude prompt
+supplygraph train-extractor --epochs 10 --lr 3e-5 --entity-weight 5   # needs the `ml` extra + a GPU
+supplygraph evaluate-extraction --model-dir data/models/extractor --teacher qwen2.5:7b
 ```
 
-| Gold set: 82 passages, 12 filers, 27 supplier relationships | Precision | Recall |
-|---|---:|---:|
-| Rule baseline | 0.559 | 0.704 |
-| Claude extractor | not yet measured (needs credentials) | |
+| Gold set: 82 passages, 12 filers, 27 supplier relationships | Precision | Recall | F1 |
+|---|---:|---:|---:|
+| Rule baseline | 0.559 | 0.704 | 0.623 |
+| Teacher (qwen2.5:7b, Claude's prompt) | 0.465 | 0.741 | 0.571 |
+| **Trained extractor** (DeBERTa-v3-small on teacher labels of 101 other filers) | **0.667** | 0.593 | **0.627** |
+| Claude extractor | not yet measured (needs credentials) | | |
+
+The trained student has the best precision, beats its own teacher, and ties the rules on F1;
+how it was trained, what it gets wrong and why it is not shipped to the graph are in
+[docs/extraction.md](docs/extraction.md#trained-extractor-ner--relation-typing-in-one-model).
 
 The baseline can't tell a supplier from a competitor, customer or joint-venture partner, so its
 links are leads, not facts. That is exactly the gap the Claude extractor is for. Why, how it's
@@ -299,6 +311,25 @@ to the requirements and work items that depend on it. This has been tested again
 server only, not a live DOORS Next ([docs/doors-next.md](docs/doors-next.md),
 [ADR 0019](docs/adr/0019-doors-next-requirements-over-oslc.md)).
 
+### Knowledge-graph embeddings (GLEIF relationships)
+
+The supplier graph is too small to learn from, so the KG-embedding work uses GLEIF's own
+relationship graph: 492k active ownership and fund relationships between 358,807 legal
+entities. `supplygraph ingest-gleif-rr; supplygraph evaluate-kge` trains ComplEx (1-N scoring,
+reciprocal relations, N3) and ranks every entity for "who owns / manages this entity?":
+
+| Test, 18,528 queries, filtered | MRR | Hits@10 | Mean rank |
+|---|---:|---:|---:|
+| popularity | 0.019 | 0.042 | 34,866 |
+| copy rule (direct parent = ultimate parent) | 0.486 | 0.503 | 6,515 |
+| 2-hop rule miner | **0.838** | 0.908 | 5,511 |
+| ComplEx | 0.789 | 0.873 | 1,490 |
+| ComplEx + rules | 0.836 | **0.917** | **1,266** |
+
+ComplEx alone does not beat three explicit rules on MRR, but it is far better where the rules
+have nothing to say (mean rank 1,490 vs 5,511), and the hybrid gets both. Details and the
+per-relationship table: [docs/kge.md](docs/kge.md).
+
 ### RDF: OWL ontology, SHACL shapes, SPARQL
 
 `supplygraph export-rdf` publishes the same warehouse as RDF beside Neo4j:
@@ -440,6 +471,7 @@ Neo4j service container on every push and PR.
 - [x] **M16 — GitLab Duo:** Duo MCP config for both MCP servers with name-approved read-only tools, project rules for Duo, and a GitLab CI pipeline mirroring GitHub CI (all checked by tests)
 - [x] **M17 — RDF view:** OWL 2 ontology aligned to GLEIF L1/L2 and OSLC RM, warehouse exported as RDF into Oxigraph, SHACL shapes for the ontology invariants (each tested with a deliberate violation), the graph-bench path questions in SPARQL matching the warehouse gold 831/831
 - [x] **M19 — AWS:** Claude on Amazon Bedrock behind one provider switch (client-side refusal fallback, per-session pinning); a learned ER review gate, dev-trained, that halves the test review queue (44 → 22) and keeps all 14 true matches, served from a SageMaker serverless endpoint deployed by Terraform (tested offline; live account run pending)
+- [x] **M20 — Trained models:** a DeBERTa token classifier for supplier NER + relation typing, trained on teacher labels (local qwen2.5:7b, Claude's prompt) of 101 filers disjoint from the gold set — best precision on the gold set (0.667), F1 tied with rules; ComplEx embeddings on GLEIF's 492k-relationship graph against popularity, copy-rule and 2-hop rule baselines (rules + embeddings: MRR 0.836, Hits@10 0.917)
 - [x] **M18 — Kubernetes, for real:** the Celery worker, Redis and Neo4j in the Helm chart; approving a match decision queues `resolve`, which works on a copy of the warehouse and swaps it in atomically (the API keeps serving); Pod Security "restricted", default-deny NetworkPolicies; Terraform creates a kind cluster and the release; CI deploys and tests failover (worker pod killed mid-job → requeued, Redis restart → job survives)
 
 ## Data & licensing
