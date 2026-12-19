@@ -32,6 +32,77 @@ def ingest_filings(settings: Settings, filers_csv: Path) -> list:
         return sec.ingest_filings(client, filers, settings.sec_dir)
 
 
+def ingest_training_filings(settings: Settings, filers_csv: Path, eval_dir: Path) -> list:
+    """Annual reports of the trained extractor's training filers, into sec_train_dir. Refuses
+    any filer that is also in the gold set (eval_dir), so the test set cannot leak."""
+    from supplygraph.extract.evaluate import load_eval_set
+    from supplygraph.extract.training import assert_disjoint, read_training_filers
+    from supplygraph.ingest import sec
+
+    filers = read_training_filers(filers_csv)
+    _, items, gold = load_eval_set(eval_dir)
+    assert_disjoint([f.cik for f in filers],
+                    {ctx.cik for ctx, _ in items} | {g.filer_cik for g in gold})
+    with sec.SecClient(sec.check_user_agent(settings.sec_user_agent)) as client:
+        return sec.ingest_filings(client, filers, settings.sec_train_dir)
+
+
+def ingest_gleif_rr(settings: Settings) -> dict:
+    """GLEIF relationship-record golden copy, for the KG-embedding benchmark."""
+    from supplygraph.kge import data
+
+    path, published = data.download_rr_golden_copy(settings.gleif_rr_dir, settings.user_agent)
+    triples = data.read_rr_triples(path)
+    return {"file": path.name, "published": published, "active_lei_triples": len(triples)}
+
+
+def evaluate_kge(settings: Settings, models: tuple[str, ...] = ("complex", "distmult"),
+                 cfg_overrides: dict | None = None, seed: int = 0) -> dict:
+    """Link prediction on the GLEIF relationship graph: baselines, then each embedding model;
+    filtered tail ranking on valid and test. Hyperparameters are chosen on valid only."""
+    from collections import Counter
+
+    from supplygraph.kge import data
+
+    path = data.latest_rr_file(settings.gleif_rr_dir)
+    triples = data.read_rr_triples(path)
+    ds = data.split(triples, seed=seed)
+    report: dict = {
+        "file": path.name, "seed": seed,
+        "data": {**ds.summary(), "by_relation": dict(sorted(Counter(r for _, r, _ in triples)
+                                                             .items()))},
+        "systems": {},
+    }
+    for name, fn in data.BASELINES.items():
+        test_ranks = fn(ds, ds.test)
+        report["systems"][name] = {
+            "valid": data.summarize_ranks(fn(ds, ds.valid)),
+            "test": data.summarize_ranks(test_ranks),
+            "test_by_relation": data.per_relation(ds, ds.test, test_ranks),
+        }
+    if models:
+        from supplygraph.kge import model as kge
+
+        for name in models:
+            cfg = kge.KgeConfig(model=name, seed=seed, **(cfg_overrides or {}))
+            trained, history = kge.train(ds, cfg)
+            test_ranks = kge.filtered_ranks(trained, ds, ds.test)
+            report["systems"][name] = {
+                "valid": kge.evaluate(trained, ds, ds.valid),
+                "test": data.summarize_ranks(test_ranks),
+                "test_by_relation": data.per_relation(ds, ds.test, test_ranks),
+                "config": kge.config_dict(cfg), "history": history,
+            }
+            rules = data.TwoHopRules(ds.train)
+            hybrid_test = kge.filtered_ranks(trained, ds, ds.test, rules)
+            report["systems"][f"{name}+rules"] = {
+                "valid": data.summarize_ranks(kge.filtered_ranks(trained, ds, ds.valid, rules)),
+                "test": data.summarize_ranks(hybrid_test),
+                "test_by_relation": data.per_relation(ds, ds.test, hybrid_test),
+            }
+    return report
+
+
 def make_extractor(method: str, aliases: dict[str, str], con=None):
     from supplygraph.extract import suppliers
 
@@ -73,18 +144,93 @@ def build_extraction_eval_set(settings: Settings, eval_dir: Path) -> int:
     return write_eval_set(eval_dir, aliases, contexts, passages)
 
 
-def evaluate_extraction(settings: Settings, eval_dir: Path, use_llm: bool = False) -> dict:
+def training_passages(settings: Settings) -> tuple[dict[str, str], list]:
+    """(aliases, [(filer context, passage)]) over the training corpus (sec_train_dir)."""
+    from supplygraph.extract import supply_chain
+    from supplygraph.ingest import sec
+
+    refs = sec.read_manifest(settings.sec_train_dir)
+    if not refs:
+        raise FileNotFoundError(f"No filings in {settings.sec_train_dir}; "
+                                "run `ingest-training-filings` first")
+    texts = supply_chain.load_texts(settings.sec_train_dir, refs)
+    aliases, passages = supply_chain.build_passages(refs, texts)
+    items = [(supply_chain.filer_context(ref), p) for ref in refs for p in passages[ref.cik]]
+    return aliases, items
+
+
+def teacher_labels_path(settings: Settings, gold: bool = False) -> Path:
+    name = "gold_teacher_labels.jsonl" if gold else "teacher_labels.jsonl"
+    return settings.data_dir / "train" / "extraction" / name
+
+
+def label_training_set(settings: Settings, model: str, base_url: str,
+                       limit: int | None = None) -> dict[str, int]:
+    from supplygraph.extract.teacher import LabelCache, OllamaTeacher, label_passages
+
+    _, items = training_passages(settings)
+    if limit is not None:
+        items = items[:limit]
+    teacher = OllamaTeacher(model, base_url)
+    try:
+        counts = label_passages(teacher, LabelCache(teacher_labels_path(settings)), items)
+    finally:
+        teacher.close()
+    return {"passages": len(items), **counts}
+
+
+def train_extractor(settings: Settings, model: str, out_dir: Path, cfg=None,
+                    log_metric=None):
+    """Fine-tune the token classifier on teacher labels of the training filers; model
+    selection on the dev filers (training.is_dev_filer)."""
+    from supplygraph.extract.model import LabelledPassage, train
+    from supplygraph.extract.teacher import LabelCache
+    from supplygraph.extract.training import is_dev_filer
+
+    aliases, items = training_passages(settings)
+    cache = LabelCache(teacher_labels_path(settings))
+    labelled = [LabelledPassage(ctx, p, rel) for ctx, p in items
+                if (rel := cache.get(p.id, model)) is not None]
+    if not labelled:
+        raise FileNotFoundError("No teacher labels; run `label-training-set` first")
+    train_items = [x for x in labelled if not is_dev_filer(x.filer.cik)]
+    dev_items = [x for x in labelled if is_dev_filer(x.filer.cik)]
+    return train(train_items, dev_items, aliases, out_dir, cfg, log_metric)
+
+
+def evaluate_extraction(settings: Settings, eval_dir: Path, use_llm: bool = False,
+                        model_dir: Path | None = None, teacher_model: str | None = None,
+                        ollama_url: str | None = None) -> dict:
     from supplygraph.extract import suppliers
     from supplygraph.extract.evaluate import evaluate, load_eval_set
 
     aliases, _, _ = load_eval_set(eval_dir)
-    if not use_llm:
-        return evaluate(eval_dir, {"rules": suppliers.RuleExtractor(aliases)})
-    with warehouse.connect(settings.warehouse_path) as con:
-        return evaluate(eval_dir, {
-            "rules": suppliers.RuleExtractor(aliases),
-            "llm": make_extractor(suppliers.LLM, aliases, con),
-        })
+    systems: dict = {"rules": suppliers.RuleExtractor(aliases)}
+    if model_dir is not None:
+        from supplygraph.extract.model import ModelExtractor
+
+        systems["model"] = ModelExtractor(model_dir, aliases)
+    teacher = None
+    if teacher_model is not None:
+        from supplygraph.extract.teacher import (
+            DEFAULT_OLLAMA_URL,
+            LabelCache,
+            OllamaTeacher,
+            TeacherExtractor,
+        )
+
+        teacher = OllamaTeacher(teacher_model, ollama_url or DEFAULT_OLLAMA_URL)
+        systems["teacher"] = TeacherExtractor(
+            teacher, LabelCache(teacher_labels_path(settings, gold=True)), aliases)
+    try:
+        if not use_llm:
+            return evaluate(eval_dir, systems)
+        with warehouse.connect(settings.warehouse_path) as con:
+            return evaluate(eval_dir, {**systems,
+                                       "llm": make_extractor(suppliers.LLM, aliases, con)})
+    finally:
+        if teacher is not None:
+            teacher.close()
 
 
 def ingest_news(settings: Settings, hours: float = 24, end: datetime | None = None) -> dict:

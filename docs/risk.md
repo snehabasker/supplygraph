@@ -100,3 +100,8 @@ collaborative filtering — a far simpler learner — loses to "recommend the mo
 supplier". A GNN would add a ~700 MB dependency and an unfalsifiable result.
 **Revisit when** there are several hundred asserted `SUPPLIES` edges (Claude extraction over
 many more filers) — and then it must beat the popularity baseline in this same benchmark.
+
+**Update (M20).** Learned graph models were tried where the data supports them: ComplEx
+embeddings on GLEIF's 492k-relationship ownership graph ([kge.md](kge.md)). Even there, three
+explicit rules match the embedding on MRR (0.838 vs 0.789 alone, 0.836 combined), which
+supports this decision for the 30-edge supplier graph: it stands.

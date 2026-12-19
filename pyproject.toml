@@ -49,9 +49,15 @@ aws = [
     "anthropic[bedrock]>=1.17,<2",
     "boto3>=1.35,<2",
 ]
-# Training the ER review gate (`train-review-model`); scoring needs only the stdlib.
+# Training the ER review gate (`train-review-model`; scoring needs only the stdlib) and the
+# trained supplier extractor (extract/model.py). On an RTX 50xx GPU install torch from the
+# cu128 index first: pip install torch --index-url https://download.pytorch.org/whl/cu128
 ml = [
     "scikit-learn>=1.5,<2",
+    "torch>=2.7",
+    "transformers>=4.46,<6",
+    "sentencepiece>=0.2",
+    "protobuf>=4",
 ]
 ui = [
     "fastapi>=0.115,<1",
