@@ -1,6 +1,6 @@
 # 0012. Observability: data freshness first, then traffic
 
-**Status:** Accepted (M8)
+**Status:** Accepted (M8). Partly superseded by [0024](0024-llm-call-telemetry-at-the-gateway.md): the Claude calls are now measured (calls, latency, tokens, cost).
 
 ## Context
 The likeliest production failure is not a crash. It is a nightly pipeline that keeps failing:

@@ -195,3 +195,30 @@ def test_judge_and_extractor_accept_parse_on_bedrock(bedrock_env) -> None:
         messages=[{"role": "user", "content": "x"}])
     assert response.parsed_output.same_entity is False
     assert fake.requests[0]["body"]["output_config"]["format"]["type"] == "json_schema"
+
+
+def test_bedrock_calls_are_recorded_under_the_bare_name_of_the_model_that_answered(
+        bedrock_env, monkeypatch) -> None:
+    ledger = llm.Ledger()
+    monkeypatch.setattr(llm, "LEDGER", ledger)
+
+    def respond(body):  # Opus 5.5 declines; the client-side fallback (Opus 4.8) answers
+        if body["model"] == "anthropic.claude-opus-5-5":
+            return message(body["model"], [], stop="refusal")
+        return message(body["model"], [{"type": "text", "text": json.dumps(
+            {"relations": []})}])
+
+    ClaudeExtractor(client=FakeBedrock(respond).client()).classify(
+        Passage("P1", "320193", "TSMC supplies us.", 0, 0), FilerContext("320193", "Apple Inc."))
+    ok = FakeBedrock(lambda body: message(body["model"], [{"type": "text", "text": json.dumps(
+        {"same_entity": True, "confidence": 0.9, "reasoning": "same"})}]))
+    ClaudeAdjudicator(client=ok.client()).adjudicate(
+        Party("L1", ("Kama Trading House LLC",), frozenset({"RU"})),
+        Party("S1", ("Kama Trading House",), frozenset({"RU"})),
+        Candidate("L1", "S1", 0.97, 0.97, "match", "Kama Trading House LLC",
+                  "Kama Trading House", 3))
+
+    tallies = ledger.snapshot()
+    assert set(tallies) == {("extract", "claude-opus-4-8"), ("er_adjudicate", "claude-opus-5-5")}
+    assert tallies[("extract", "claude-opus-4-8")].calls["ok"] == 1
+    assert tallies[("er_adjudicate", "claude-opus-5-5")].tokens["input"] == 10

@@ -154,3 +154,30 @@ def test_bundled_neo4j_is_wired_into_the_app() -> None:
     assert e["NEO4J_URI"] == "bolt://sg-supplygraph-neo4j:7687"
     assert e["NEO4J_PASSWORD"] == {"secretKeyRef": {"name": "sg-supplygraph-neo4j",
                                                     "key": "password"}}
+
+
+def test_every_alert_queries_a_metric_the_api_exposes() -> None:
+    """A renamed metric must not leave an alert that silently never fires."""
+    import re
+
+    from prometheus_client import CollectorRegistry, generate_latest
+
+    from supplygraph import llm
+    from supplygraph.api.metrics import LLMCollector
+
+    [rule] = by_kind(render("--set", "metrics.prometheusRule.enabled=true"),
+                     "PrometheusRule").values()
+    alerts = {r["alert"]: r["expr"] for g in rule["spec"]["groups"] for r in g["rules"]}
+    assert "SupplyGraphClaudeCallsFailing" in alerts
+
+    ledger = llm.Ledger()
+    ledger.record("agent", "claude-opus-5-5", "ok", 1.0, {"input": 1})
+    registry = CollectorRegistry()
+    registry.register(LLMCollector(ledger))
+    exposed = set(re.findall(r"^(supplygraph_\w+?)(?:\{| )", generate_latest(registry).decode(),
+                             re.M))
+    exposed |= {"supplygraph_http_requests_total", "supplygraph_data_age_seconds",
+                "supplygraph_warehouse_up", "supplygraph_actions"}  # DataCollector / Metrics
+    for name, expr in alerts.items():
+        for metric in re.findall(r"supplygraph_\w+", expr):
+            assert metric in exposed, (name, metric)

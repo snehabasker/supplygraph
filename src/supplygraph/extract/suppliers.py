@@ -249,19 +249,20 @@ class ClaudeExtractor:
     def classify(self, passage: Passage, filer: FilerContext) -> PassageRelations | None:
         a = self._anthropic
         try:
-            response = self._client.beta.messages.parse(
-                model=llm.model_id(self.model, self.provider),
-                max_tokens=8192,
-                system=SYSTEM_PROMPT,
-                messages=[{
-                    "role": "user",
-                    "content": json.dumps({"filer": filer.name, "passage": passage.text},
-                                          ensure_ascii=False),
-                }],
-                output_format=PassageRelations,
-                output_config={"effort": self.effort},
-                **llm.fallback_params(self.provider),
-            )
+            with llm.observe("extract", self.model) as obs:
+                response = obs.done(self._client.beta.messages.parse(
+                    model=llm.model_id(self.model, self.provider),
+                    max_tokens=8192,
+                    system=SYSTEM_PROMPT,
+                    messages=[{
+                        "role": "user",
+                        "content": json.dumps({"filer": filer.name, "passage": passage.text},
+                                              ensure_ascii=False),
+                    }],
+                    output_format=PassageRelations,
+                    output_config={"effort": self.effort},
+                    **llm.fallback_params(self.provider),
+                ))
         except (a.AuthenticationError, a.PermissionDeniedError, a.BadRequestError):
             raise  # misconfiguration: fail loudly rather than silently extracting nothing
         except (a.RateLimitError, a.APIStatusError, a.APIConnectionError) as exc:
