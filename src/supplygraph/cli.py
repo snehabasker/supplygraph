@@ -661,6 +661,12 @@ def evaluate_agent(
                    f"(kappa {j['cohen_kappa']})")
         for cid in j["rules_pass_judge_fail"]:
             typer.echo(f"  rules pass, judge fails: {cid}")
+    calls = s.get("llm")
+    if calls:  # absent from reports made before cost tracking (docs/adr/0024)
+        typer.echo(f"cost: ${s['cost_usd_per_case']} per question, ${calls['cost_usd']} for "
+                   f"{calls['calls']} Claude calls (list price"
+                   f"{', lower bound' if calls['cost_is_lower_bound'] else ''})  model wait "
+                   f"per question p50 {s['model_seconds_p50']}s p95 {s['model_seconds_p95']}s")
     typer.echo(f"tokens: {s['tokens']}\nFull report (answers, failed checks) -> {out}")
     if track:
         from supplygraph import prompts

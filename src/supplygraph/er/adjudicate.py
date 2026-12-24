@@ -104,21 +104,22 @@ class ClaudeAdjudicator:
         a = self._anthropic
         payload = build_payload(company, sanction, candidate)
         try:
-            response = self._client.beta.messages.parse(
-                model=llm.model_id(self.model, self.provider),
-                max_tokens=4096,
-                system=SYSTEM_PROMPT,
-                messages=[{
-                    "role": "user",
-                    "content": "Are these the same legal entity?\n\n"
-                               + json.dumps(payload, ensure_ascii=False, indent=2),
-                }],
-                output_format=MatchVerdict,
-                output_config={"effort": self.effort},
-                # On a safety decline, re-run on a fallback model (API: server-side; Bedrock:
-                # the client's middleware).
-                **llm.fallback_params(self.provider),
-            )
+            with llm.observe("er_adjudicate", self.model) as obs:
+                response = obs.done(self._client.beta.messages.parse(
+                    model=llm.model_id(self.model, self.provider),
+                    max_tokens=4096,
+                    system=SYSTEM_PROMPT,
+                    messages=[{
+                        "role": "user",
+                        "content": "Are these the same legal entity?\n\n"
+                                   + json.dumps(payload, ensure_ascii=False, indent=2),
+                    }],
+                    output_format=MatchVerdict,
+                    output_config={"effort": self.effort},
+                    # On a safety decline, re-run on a fallback model (API: server-side; Bedrock:
+                    # the client's middleware).
+                    **llm.fallback_params(self.provider),
+                ))
         except (a.AuthenticationError, a.PermissionDeniedError, a.BadRequestError):
             raise  # misconfiguration or a bug: fail loudly, don't quietly queue everything
         except (a.RateLimitError, a.APIStatusError, a.APIConnectionError) as exc:

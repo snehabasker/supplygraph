@@ -17,7 +17,7 @@ edited to reverse a decision; a new record supersedes it.
 | [0009](0009-proposal-only-actions-append-only-log.md) | The agent only proposes actions; decisions go to an append-only log | Accepted |
 | [0010](0010-api-write-protection-modes.md) | API write protection: open on localhost, token or read-only elsewhere | Accepted |
 | [0011](0011-kubernetes-single-image-cronjob-publish.md) | Kubernetes: one image, CronJob builds and atomically publishes the warehouse | Accepted |
-| [0012](0012-observability-freshness-first.md) | Observability: data freshness first, then traffic | Accepted |
+| [0012](0012-observability-freshness-first.md) | Observability: data freshness first, then traffic | Partly superseded by 0024 |
 | [0013](0013-eval-tracking-prompt-versions-llm-judge.md) | Eval runs tracked in MLflow; prompts versioned and locked; LLM judge advisory | Accepted |
 | [0014](0014-pgvector-candidate-generation-opt-in.md) | pgvector candidate generation: measured, kept opt-in | Accepted |
 | [0015](0015-celery-background-jobs.md) | Celery + Redis for on-demand background jobs; Dagster stays the scheduler | Accepted |
@@ -29,3 +29,4 @@ edited to reverse a decision; a new record supersedes it.
 | [0021](0021-rdf-view-of-the-graph.md) | An RDF view of the graph: OWL ontology, SHACL shapes, SPARQL beside Cypher | Accepted |
 | [0022](0022-kubernetes-worker-staged-publish-terraform.md) | Kubernetes: the worker in the cluster, staged publish, Terraform, tested failover | Accepted |
 | [0023](0023-aws-bedrock-provider-sagemaker-review-gate.md) | AWS: Claude on Bedrock as a provider switch, a learned review gate on SageMaker | Accepted |
+| [0024](0024-llm-call-telemetry-at-the-gateway.md) | Claude call telemetry at the gateway: calls, latency, tokens and cost | Accepted |

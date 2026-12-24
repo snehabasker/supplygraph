@@ -61,4 +61,11 @@ spec:
             severity: info
           annotations:
             summary: "More than 20 agent proposals have waited a day for an analyst decision."
+        - alert: SupplyGraphClaudeCallsFailing
+          expr: sum(rate(supplygraph_llm_calls_total{outcome=~"error|refusal"}[15m])) / clamp_min(sum(rate(supplygraph_llm_calls_total[15m])), 1e-9) > 0.2
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "More than 20% of the agent's Claude calls fail or are refused: check credentials, rate limits and supplygraph_llm_calls_total by caller."
 {{- end }}

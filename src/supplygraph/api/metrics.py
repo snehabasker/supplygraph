@@ -3,6 +3,9 @@
 The data gauges are computed at scrape time from the warehouse, so they report what the
 server is actually serving. Staleness is the main operational signal: the pipeline CronJob
 can fail silently, but `supplygraph_data_age_seconds{source="risk_scores"}` keeps growing.
+
+`LLMCollector` exposes the Claude calls this process made (calls by outcome, latency, tokens,
+estimated cost per caller and model), read from `supplygraph.llm.LEDGER` (docs/adr/0024).
 """
 
 from __future__ import annotations
@@ -14,10 +17,15 @@ from datetime import UTC, datetime
 
 import duckdb
 from prometheus_client import CollectorRegistry, Counter, Histogram
-from prometheus_client.core import GaugeMetricFamily, InfoMetricFamily
+from prometheus_client.core import (
+    CounterMetricFamily,
+    GaugeMetricFamily,
+    HistogramMetricFamily,
+    InfoMetricFamily,
+)
 from prometheus_client.registry import Collector
 
-from supplygraph import __version__
+from supplygraph import __version__, llm
 from supplygraph.agent.actions import ActionStore
 from supplygraph.warehouse import table_exists
 
@@ -98,6 +106,40 @@ class DataCollector(Collector):
         yield info
 
 
+class LLMCollector(Collector):
+    """Claude calls from `llm.LEDGER`. Labels are caller (a fixed name per call site), model
+    and outcome / token kind: bounded sets, never ids."""
+
+    def __init__(self, ledger: llm.Ledger | None = None) -> None:
+        self.ledger = ledger or llm.LEDGER
+
+    def collect(self) -> Iterator:
+        tallies = self.ledger.snapshot()
+        calls = CounterMetricFamily("supplygraph_llm_calls", "Claude calls by outcome",
+                                    labels=["caller", "model", "outcome"])
+        tokens = CounterMetricFamily("supplygraph_llm_tokens", "Tokens billed, by kind",
+                                     labels=["caller", "model", "kind"])
+        cost = CounterMetricFamily("supplygraph_llm_cost_usd",
+                                   "Estimated cost at first-party list price",
+                                   labels=["caller", "model"])
+        unpriced = CounterMetricFamily("supplygraph_llm_unpriced_calls",
+                                       "Answered calls whose model has no price",
+                                       labels=["caller", "model"])
+        latency = HistogramMetricFamily("supplygraph_llm_latency_seconds",
+                                        "Wall time of one Claude call",
+                                        labels=["caller", "model"])
+        for (caller, model), t in sorted(tallies.items()):
+            for outcome, n in t.calls.items():
+                calls.add_metric([caller, model, outcome], n)
+            for kind, n in t.tokens.items():
+                tokens.add_metric([caller, model, kind], n)
+            cost.add_metric([caller, model], t.cost_usd)
+            unpriced.add_metric([caller, model], t.unpriced_calls)
+            buckets = [(str(b), n) for b, n in zip(llm.LATENCY_BUCKETS, t.buckets, strict=True)]
+            latency.add_metric([caller, model], [*buckets, ("+Inf", t.count)], t.seconds_sum)
+        yield from (calls, tokens, cost, unpriced, latency)
+
+
 class Metrics:
     def __init__(self, connect: Callable[[], duckdb.DuckDBPyConnection],
                  store: ActionStore) -> None:
@@ -109,6 +151,7 @@ class Metrics:
                                  buckets=(0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 30),
                                  registry=self.registry)
         self.registry.register(DataCollector(connect, store))
+        self.registry.register(LLMCollector())
 
     def observe(self, method: str, route: str, status: int, started: float) -> None:
         # Route templates ("/api/companies/{lei}"), never raw paths: bounded label cardinality.

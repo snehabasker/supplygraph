@@ -129,14 +129,16 @@ class ClaudeJudge:
     def judge(self, question: str, answer: str, evidence: list[dict]) -> Judgement | None:
         a = self._anthropic
         try:
-            response = self._client.beta.messages.parse(
-                model=llm.model_id(self.model, self.provider),
-                max_tokens=4096,
-                system=SYSTEM_PROMPT,
-                messages=[{"role": "user", "content": build_prompt(question, answer, evidence)}],
-                output_format=JudgeVerdict,
-                output_config={"effort": self.effort},
-            )
+            with llm.observe("judge", self.model) as obs:
+                response = obs.done(self._client.beta.messages.parse(
+                    model=llm.model_id(self.model, self.provider),
+                    max_tokens=4096,
+                    system=SYSTEM_PROMPT,
+                    messages=[{"role": "user",
+                               "content": build_prompt(question, answer, evidence)}],
+                    output_format=JudgeVerdict,
+                    output_config={"effort": self.effort},
+                ))
         except (a.AuthenticationError, a.PermissionDeniedError, a.BadRequestError):
             raise  # misconfiguration or a bug: fail loudly
         except (a.RateLimitError, a.APIStatusError, a.APIConnectionError) as exc:

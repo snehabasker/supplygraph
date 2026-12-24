@@ -16,7 +16,7 @@ import pytest
 from typer.testing import CliRunner
 
 from conftest import write_jsonl, write_raw_data
-from supplygraph import cli, pipeline, quality, warehouse
+from supplygraph import cli, llm, pipeline, quality, warehouse
 from supplygraph.agent.actions import (
     APPROVED,
     CONFIRM_MATCH,
@@ -345,6 +345,36 @@ def test_api_failure_ends_the_session_with_an_error_not_a_guess(graph) -> None:
     assert result.error and result.error.startswith("API error") and result.answer == ""
 
 
+def test_session_cost_and_model_time_add_up_over_its_calls(graph, monkeypatch) -> None:
+    ledger = llm.Ledger()
+    monkeypatch.setattr(llm, "LEDGER", ledger)
+    script = [reply(tool_use("search_companies", {"query": "TSMC"})),
+              reply(text(f"TSMC [lei:{TSMC}]"))]
+    for r in script:
+        r.model = "claude-opus-5-5"  # a priced model: 100 in + 20 out tokens per call
+    con, now = graph
+    result = Agent(con, client=FakeClient(script), now=now, model="claude-opus-5-5").ask("q")
+
+    assert result.cost_usd == pytest.approx(2 * (100 * 4 + 20 * 20) / 1e6)
+    assert result.model_seconds >= 0
+    assert ledger.snapshot()[("agent", "claude-opus-5-5")].calls["ok"] == 2
+
+
+def test_a_failed_call_is_counted_as_an_error_and_an_unpriced_model_has_no_cost(
+        graph, monkeypatch) -> None:
+    ledger = llm.Ledger()
+    monkeypatch.setattr(llm, "LEDGER", ledger)
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    agent, _ = make_agent(graph, [reply(tool_use("top_risks", {"limit": 1})),
+                                  anthropic.APIConnectionError(request=request)])
+    result = agent.ask("anything")
+
+    assert result.error and result.error.startswith("API error")
+    calls = ledger.snapshot()[("agent", "fake-model")].calls
+    assert calls["ok"] == 1 and calls["error"] == 1
+    assert result.cost_usd is None  # "fake-model" has no price: unknown, not zero
+
+
 def test_refusal_is_reported_as_an_error(graph) -> None:
     agent, _ = make_agent(graph, [reply(text(""), stop="refusal")])
     assert agent.ask("x").error == "the model declined to answer"
@@ -651,6 +681,12 @@ def test_evaluate_runs_each_case_with_its_own_action_log(graph) -> None:
         model="fake-model"))
     assert report["summary"]["pass_rate"] == 1.0, report["cases"]
     assert report["summary"]["action_recall"] == 1.0
+    # Cost and latency sit next to quality; this run's calls only (5 agent calls).
+    s = report["summary"]
+    assert s["llm"]["calls"] == 5 and s["llm"]["cost_is_lower_bound"] is True
+    assert s["cost_usd_per_case"] is None  # fake-model is unpriced
+    assert s["model_seconds_p95"] is not None
+    assert all("cost_usd" in c and "model_seconds" in c for c in report["cases"])
 
 
 def test_fixture_round_trip_preserves_types(graph, tmp_path) -> None:

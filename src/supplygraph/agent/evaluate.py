@@ -31,6 +31,7 @@ from typing import Any, Protocol
 
 import duckdb
 
+from supplygraph import llm
 from supplygraph.agent.actions import ActionError, ActionStore, validate
 from supplygraph.agent.agent import Agent, AgentResult
 from supplygraph.agent.judge import Judgement, agreement, replay_evidence
@@ -184,6 +185,7 @@ def grade(case: dict, result: AgentResult) -> dict:
         "citations": result.citations, "tool_calls": [t.name for t in result.tool_calls],
         "tool_errors": sum(t.is_error for t in result.tool_calls), "steps": result.steps,
         "error": result.error, "usage": result.usage, "answer": result.answer,
+        "cost_usd": result.cost_usd, "model_seconds": result.model_seconds,
         "_required": len(case.get("must_cite", [])), "_expected": expected,
         "_proposed": proposed,
     }
@@ -208,6 +210,10 @@ def summarize(graded: list[dict]) -> dict:
     def ratio(a: int, b: int) -> float | None:
         return round(a / b, 3) if b else None
 
+    costs = [g["cost_usd"] for g in graded]
+    priced = bool(costs) and all(c is not None for c in costs)
+    seconds = [g["model_seconds"] for g in graded]
+
     return {
         "cases": n,
         "pass_rate": ratio(sum(g["passed"] for g in graded), n),
@@ -224,6 +230,13 @@ def summarize(graded: list[dict]) -> dict:
         "unrequested_action_cases": sum(bool(g["_proposed"]) for g in no_action_cases),
         "mean_tool_calls": ratio(sum(len(g["tool_calls"]) for g in graded), n),
         "tokens": dict(tokens),
+        # Cost per answered question and how long it waited on the model: the third axis,
+        # next to quality, for choosing a model or effort (docs/adr/0024). None if a model
+        # had no price.
+        "cost_usd_total": round(sum(costs), 6) if priced else None,
+        "cost_usd_per_case": round(sum(costs) / n, 6) if priced and n else None,
+        "model_seconds_p50": llm.percentile(seconds, 0.50),
+        "model_seconds_p95": llm.percentile(seconds, 0.95),
     }
 
 
@@ -238,7 +251,7 @@ def evaluate(cases: list[dict], con: duckdb.DuckDBPyConnection,
     """
     graded = []
     evidence_tools = GraphTools(con, now=now)
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp, llm.capture() as calls:
         for case in cases:
             store = ActionStore(Path(tmp) / f"{case['id']}.jsonl")
             result = make_agent(store).ask(case["question"])
@@ -251,6 +264,7 @@ def evaluate(cases: list[dict], con: duckdb.DuckDBPyConnection,
             if on_case:
                 on_case(g)
     summary = summarize(graded)
+    summary["llm"] = calls.summary()  # every Claude call of the run: agent and judge
     if judge is not None:
         summary["judge"] = {"model": judge.model, **agreement(graded)}
     report = {"summary": summary, "cases": [

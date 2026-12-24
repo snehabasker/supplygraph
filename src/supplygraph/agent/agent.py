@@ -170,6 +170,10 @@ class AgentResult:
     error: str | None = None
     steps: int = 0
     usage: dict[str, int] = field(default_factory=dict)
+    # Estimated USD at list price (None if a model had no price) and time spent waiting on
+    # the model, summed over the session's calls (supplygraph/llm.py, docs/adr/0024).
+    cost_usd: float | None = 0.0
+    model_seconds: float = 0.0
 
     @property
     def insufficient(self) -> bool:
@@ -290,13 +294,16 @@ class Agent:
         while result.steps < self.max_steps:
             result.steps += 1
             try:
-                response = self._create(messages)
+                with llm.observe("agent", self.model) as obs:
+                    response = obs.done(self._create(messages))
             except (a.AuthenticationError, a.PermissionDeniedError, a.BadRequestError):
                 raise  # misconfiguration or a bug: fail loudly
             except (a.RateLimitError, a.APIStatusError, a.APIConnectionError) as exc:
                 log.warning("Agent call failed (%s)", exc)
                 result.error = f"API error: {exc}"
                 break
+            finally:
+                self._add_cost(result, obs)
             self._add_usage(result, response)
             result.stop_reason = response.stop_reason
             messages.append({"role": "assistant", "content": response.content})
@@ -329,6 +336,13 @@ class Agent:
         result.ungrounded = [c for c in result.citations if c not in retrieved]
         self._save(result, started)
         return result
+
+    @staticmethod
+    def _add_cost(result: AgentResult, obs: llm.Observation) -> None:
+        result.model_seconds = round(result.model_seconds + obs.seconds, 3)
+        cost = obs.cost_usd
+        result.cost_usd = (None if cost is None or result.cost_usd is None
+                           else round(result.cost_usd + cost, 6))
 
     @staticmethod
     def _add_usage(result: AgentResult, response: Any) -> None:
